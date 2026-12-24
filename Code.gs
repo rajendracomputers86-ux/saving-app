@@ -202,7 +202,7 @@ function doGet(e) {
     }
     const template = HtmlService.createTemplateFromFile('Index');
     return template.evaluate()
-      .setTitle('SmartDash Finance Tracker')
+      .setTitle('SmartDash Finance — By Rajendra')
       .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no')
       .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
       .setFaviconUrl('https://lh3.googleusercontent.com/d/1FXVe1ep5sQYsKEZaBq7e4sRvOfH0CPq4=s220?authuser=0.ico');
