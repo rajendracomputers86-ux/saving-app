@@ -232,6 +232,7 @@ function doPost(e) {
     const publicFns = {
       ping: 1,
       loginUser: 1,
+      loginAndGetInitialData: 1,
       registerUser: 1,
       initiatePasswordReset: 1,
       verifyPasswordResetOTP: 1,
@@ -5288,6 +5289,22 @@ function loginUser(email, password) {
   } catch(e) {
     return { success: false, message: e.message };
   }
+}
+
+/**
+ * Single-round-trip login + initial dashboard data fetch for fast web/Android startup.
+ */
+function loginAndGetInitialData(email, password, startDateStr, endDateStr, groupBy) {
+  const auth = loginUser(email, password);
+  if (!auth || !auth.success) {
+    return auth || { success: false, message: 'Invalid credentials' };
+  }
+  const initialData = getInitialAppData(startDateStr, endDateStr, groupBy || 'custom', false);
+  return {
+    success: true,
+    token: auth.token,
+    initialData: initialData
+  };
 }
 
 function initiatePasswordReset(email) {

@@ -62,7 +62,7 @@
               .then(function (r) { return r.json(); })
               .then(function (data) {
                 if (data && data.ok) {
-                  if (String(prop) === 'loginUser' && data.result && data.result.success && data.result.token) {
+                  if ((String(prop) === 'loginUser' || String(prop) === 'loginAndGetInitialData') && data.result && data.result.success && data.result.token) {
                     sessionStorage.setItem('smartdash-api-token', data.result.token);
                   }
                   if (typeof successHandler === 'function') successHandler(data.result, userObject);
@@ -87,6 +87,14 @@
     window.google = window.google || {};
     window.google.script = window.google.script || {};
     window.google.script.run = createRunner(null, null, null);
+
+    // Pre-warm Google Apps Script container on login screen so Sign In is instant
+    try {
+      const warmUrl = getApiUrl();
+      if (warmUrl && sessionStorage.getItem('smartdash-auth') !== 'true') {
+        fetch(warmUrl + (warmUrl.indexOf('?') === -1 ? '?api=ping' : '&api=ping')).catch(function () {});
+      }
+    } catch (e) {}
   })();
 
   function escapeHtml(str) {
@@ -299,24 +307,33 @@
     btn.disabled = true;
     btn.innerHTML = 'Signing In...';
 
+    const today = new Date();
+    const fmtDate = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const start = fmtDate(new Date(today.getFullYear(), today.getMonth(), 1));
+    const end = fmtDate(new Date(today.getFullYear(), today.getMonth() + 1, 0));
+
     google.script.run
       .withSuccessHandler((res) => {
         btn.disabled = false;
         btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
-        if (res.success) {
+        if (res && res.success) {
           sessionStorage.setItem('smartdash-auth', 'true');
           sessionStorage.setItem('smartdash-token', res.token);
           sessionStorage.setItem('smartdash-email', email);
-          document.getElementById('login-panel').style.opacity = '0';
-          setTimeout(() => {
-            document.getElementById('login-panel').style.display = 'none';
-            document.getElementById('app-shell').style.display = 'block';
+          document.getElementById('login-panel').style.display = 'none';
+          document.getElementById('app-shell').style.display = 'block';
+          APP.state.dbStartDate = start;
+          APP.state.dbEndDate = end;
+          APP.state.dbPeriodType = 'custom';
+          if (res.initialData) {
+            onInitialDataLoaded(res.initialData, false, false);
+          } else {
             showLoader();
             loadInitialData();
-            if (window._resetAutoLogout) window._resetAutoLogout(); // start inactivity timer
-          }, 250);
+          }
+          if (window._resetAutoLogout) window._resetAutoLogout();
         } else {
-          showToast(res.message, 'error');
+          showToast((res && res.message) || 'Login failed', 'error');
         }
       })
       .withFailureHandler((err) => {
@@ -324,7 +341,7 @@
         btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
         showToast(err.message, 'error');
       })
-      .loginUser(email, password);
+      .loginAndGetInitialData(email, password, start, end, 'custom');
   }
 
   function submitChangePassword() {
