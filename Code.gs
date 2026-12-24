@@ -228,10 +228,29 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
+    // Public functions allowed before login
+    const publicFns = {
+      ping: 1,
+      loginUser: 1,
+      registerUser: 1,
+      initiatePasswordReset: 1,
+      verifyPasswordResetOTP: 1,
+      resetPasswordWithOTP: 1,
+      resetPasswordWithOtp: 1
+    };
+
     const blocked = { doGet: 1, doPost: 1, include: 1, onOpen: 1, setupAllSheets: 1, _createOrResetSheet: 1 };
     if (!fnName || blocked[fnName] || fnName.charAt(0) === '_') {
       return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Function not allowed: ' + fnName }))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (!publicFns[fnName]) {
+      const token = String(req.token || '').trim();
+      if (!token || !_isValidSessionToken(token)) {
+        return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unauthorized: Please login first.' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
     }
 
     const globalObj = (typeof globalThis !== 'undefined') ? globalThis : this;
@@ -5216,6 +5235,33 @@ function verifyRegistration(email, otp, password) {
   }
 }
 
+function _issueSessionToken(email) {
+  const token = Utilities.getUuid();
+  try {
+    CacheService.getScriptCache().put('sess_' + token, email, 21600);
+    PropertiesService.getScriptProperties().setProperty('SESS_' + token, JSON.stringify({ email: email, ts: Date.now() }));
+  } catch (e) {}
+  return token;
+}
+
+function _isValidSessionToken(token) {
+  if (!token) return false;
+  try {
+    if (CacheService.getScriptCache().get('sess_' + token)) return true;
+    const raw = PropertiesService.getScriptProperties().getProperty('SESS_' + token);
+    if (raw) {
+      const obj = JSON.parse(raw);
+      // Valid for 7 days
+      if (obj && obj.ts && (Date.now() - obj.ts) < 7 * 24 * 60 * 60 * 1000) {
+        CacheService.getScriptCache().put('sess_' + token, obj.email || 'user', 21600);
+        return true;
+      }
+      PropertiesService.getScriptProperties().deleteProperty('SESS_' + token);
+    }
+  } catch (e) {}
+  return false;
+}
+
 function loginUser(email, password) {
   try {
     const normEmail = String(email || '').trim().toLowerCase();
@@ -5230,11 +5276,11 @@ function loginUser(email, password) {
     for (let i = 1; i < usersData.length; i++) {
       if (String(usersData[i][0] || '').trim().toLowerCase() === normEmail) {
         if (usersData[i][1] === secureHash) {
-          return { success: true, token: Utilities.getUuid() };
+          return { success: true, token: _issueSessionToken(normEmail) };
         } else if (usersData[i][1] === legacyHash) {
           // Seamlessly upgrade legacy hash to secure hash
           usersSheet.getRange(i + 1, 2).setValue(secureHash);
-          return { success: true, token: Utilities.getUuid() };
+          return { success: true, token: _issueSessionToken(normEmail) };
         }
       }
     }

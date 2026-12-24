@@ -53,17 +53,26 @@
               }
               return;
             }
+            const token = sessionStorage.getItem('smartdash-api-token') || '';
             fetch(apiUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify({ fn: String(prop), args: args })
+              body: JSON.stringify({ fn: String(prop), args: args, token: token })
             })
               .then(function (r) { return r.json(); })
               .then(function (data) {
                 if (data && data.ok) {
+                  if (String(prop) === 'loginUser' && data.result && data.result.success && data.result.token) {
+                    sessionStorage.setItem('smartdash-api-token', data.result.token);
+                  }
                   if (typeof successHandler === 'function') successHandler(data.result, userObject);
                 } else {
-                  const err = new Error((data && data.error) ? data.error : 'Server error');
+                  const errMsg = (data && data.error) ? data.error : 'Server error';
+                  if (errMsg.indexOf('Unauthorized') !== -1) {
+                    sessionStorage.removeItem('smartdash-api-token');
+                    sessionStorage.removeItem('smartdash-auth');
+                  }
+                  const err = new Error(errMsg);
                   if (typeof failureHandler === 'function') failureHandler(err, userObject);
                 }
               })
