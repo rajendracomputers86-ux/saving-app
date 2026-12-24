@@ -71,6 +71,13 @@
                   if (errMsg.indexOf('Unauthorized') !== -1) {
                     sessionStorage.removeItem('smartdash-api-token');
                     sessionStorage.removeItem('smartdash-auth');
+                    const appShell = document.getElementById('app-shell');
+                    const loginPanel = document.getElementById('login-panel');
+                    if (appShell) appShell.style.display = 'none';
+                    if (loginPanel) {
+                      loginPanel.style.display = 'flex';
+                      loginPanel.style.opacity = '1';
+                    }
                   }
                   const err = new Error(errMsg);
                   if (typeof failureHandler === 'function') failureHandler(err, userObject);
@@ -832,6 +839,7 @@
       APP.state.properties = data.properties || [];
       APP.state.propertyUnits = data.propertyUnits || [];
       APP.state.rentRecords = data.rentRecords || [];
+      if (data.rentPaidStatus) APP.state.rentPaidStatus = data.rentPaidStatus;
       APP.state.allRentTransactions = data.allRentTransactions || [];
       APP.state.electricityReadings = data.electricityReadings || [];
       APP.state.incomeExpenseHistory = data.incomeExpenseHistory || [];

@@ -9840,6 +9840,13 @@
                   if (errMsg.indexOf('Unauthorized') !== -1) {
                     sessionStorage.removeItem('smartdash-api-token');
                     sessionStorage.removeItem('smartdash-auth');
+                    const appShell = document.getElementById('app-shell');
+                    const loginPanel = document.getElementById('login-panel');
+                    if (appShell) appShell.style.display = 'none';
+                    if (loginPanel) {
+                      loginPanel.style.display = 'flex';
+                      loginPanel.style.opacity = '1';
+                    }
                   }
                   const err = new Error(errMsg);
                   if (typeof failureHandler === 'function') failureHandler(err, userObject);
@@ -10601,6 +10608,7 @@
       APP.state.properties = data.properties || [];
       APP.state.propertyUnits = data.propertyUnits || [];
       APP.state.rentRecords = data.rentRecords || [];
+      if (data.rentPaidStatus) APP.state.rentPaidStatus = data.rentPaidStatus;
       APP.state.allRentTransactions = data.allRentTransactions || [];
       APP.state.electricityReadings = data.electricityReadings || [];
       APP.state.incomeExpenseHistory = data.incomeExpenseHistory || [];
@@ -19384,99 +19392,26 @@
       }
     }
 
-    let loadedProps = false;
-    let loadedUnits = false;
-    let loadedElec = false;
-    let loadedPaidStatus = false;
-    let loadedRentRecords = false;
-    let loadedRentTxns = false;
-
-    function checkAndRender() {
-      renderProperties();
-      if (loadedProps && loadedUnits && loadedElec && loadedPaidStatus && loadedRentRecords && loadedRentTxns) {
+    google.script.run
+      .withSuccessHandler(function (bundle) {
+        if (bundle) {
+          APP.state.properties = bundle.properties || [];
+          APP.state.propertyUnits = bundle.propertyUnits || [];
+          APP.state.electricityReadings = bundle.electricityReadings || [];
+          APP.state.rentPaidStatus = bundle.rentPaidStatus || {};
+          APP.state.rentRecords = bundle.rentRecords || [];
+          APP.state.allRentTransactions = bundle.allRentTransactions || [];
+        }
+        renderProperties();
         if (typeof loadUpcomingBills === 'function') {
           loadUpcomingBills();
         }
-      }
-    }
-
-    google.script.run
-      .withSuccessHandler(function (result) {
-        APP.state.properties = result || [];
-        loadedProps = true;
-        checkAndRender();
       })
-      .withFailureHandler(function(err) {
-        if (!APP.state.properties) APP.state.properties = [];
-        loadedProps = true;
-        checkAndRender();
+      .withFailureHandler(function (err) {
+        console.warn('getPropertyBundle error:', err);
+        renderProperties();
       })
-      .getProperties();
-
-    google.script.run
-      .withSuccessHandler(function (result) {
-        APP.state.propertyUnits = result || [];
-        loadedUnits = true;
-        checkAndRender();
-      })
-      .withFailureHandler(function(err) {
-        if (!APP.state.propertyUnits) APP.state.propertyUnits = [];
-        loadedUnits = true;
-        checkAndRender();
-      })
-      .getPropertyUnits();
-
-    google.script.run
-      .withSuccessHandler(function (result) {
-        APP.state.electricityReadings = result || [];
-        loadedElec = true;
-        checkAndRender();
-      })
-      .withFailureHandler(function(err) {
-        if (!APP.state.electricityReadings) APP.state.electricityReadings = [];
-        loadedElec = true;
-        checkAndRender();
-      })
-      .getElectricityReadings();
-
-    google.script.run
-      .withSuccessHandler(function (result) {
-        APP.state.rentPaidStatus = result || {};
-        loadedPaidStatus = true;
-        checkAndRender();
-      })
-      .withFailureHandler(function() {
-        APP.state.rentPaidStatus = {};
-        loadedPaidStatus = true;
-        checkAndRender();
-      })
-      .getRentPaidStatus();
-
-    google.script.run
-      .withSuccessHandler(function (result) {
-        APP.state.rentRecords = result || [];
-        loadedRentRecords = true;
-        checkAndRender();
-      })
-      .withFailureHandler(function() {
-        if (!APP.state.rentRecords) APP.state.rentRecords = [];
-        loadedRentRecords = true;
-        checkAndRender();
-      })
-      .getRentRecords();
-
-    google.script.run
-      .withSuccessHandler(function (result) {
-        APP.state.allRentTransactions = result || [];
-        loadedRentTxns = true;
-        checkAndRender();
-      })
-      .withFailureHandler(function() {
-        if (!APP.state.allRentTransactions) APP.state.allRentTransactions = [];
-        loadedRentTxns = true;
-        checkAndRender();
-      })
-      .getAllRentTransactions();
+      .getPropertyBundle();
   }
   window.loadProperties = loadProperties;
 

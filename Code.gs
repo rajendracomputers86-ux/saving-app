@@ -727,6 +727,7 @@ function getInitialAppData(startDateStr, endDateStr, groupBy, forceRefresh) {
         properties: getProperties(),
         propertyUnits: getPropertyUnits(),
         rentRecords: getRentRecords(),
+        rentPaidStatus: getRentPaidStatus(),
         allRentTransactions: getAllRentTransactions(),
         electricityReadings: getElectricityReadings(),
         categoryAverages: getCategoryAverages(),
@@ -7056,6 +7057,17 @@ function createDefaultPropertyCategories(propType) {
   } catch (e) {
     Logger.log('Error in createDefaultPropertyCategories: ' + e.message);
   }
+}
+
+function getPropertyBundle() {
+  return {
+    properties: getProperties(),
+    propertyUnits: getPropertyUnits(),
+    electricityReadings: getElectricityReadings(),
+    rentPaidStatus: getRentPaidStatus(),
+    rentRecords: getRentRecords(),
+    allRentTransactions: getAllRentTransactions()
+  };
 }
 
 function getProperties() {
