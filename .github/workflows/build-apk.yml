@@ -39,7 +39,12 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android-app
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle.log || {
+            echo "::error::$(tail -n 40 gradle.log | tr '\n' ' ')"
+            exit 1
+          }
 
       - name: Upload Build Log on Failure
         if: failure()
