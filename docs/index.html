@@ -9869,11 +9869,13 @@
                   sessionStorage.removeItem('smartdash-auth');
                   const appShell = document.getElementById('app-shell');
                   const loginPanel = document.getElementById('login-panel');
+                  const wasInApp = appShell && appShell.style.display !== 'none';
                   if (appShell) appShell.style.display = 'none';
                   if (loginPanel) {
                     loginPanel.style.display = 'flex';
                     loginPanel.style.opacity = '1';
                   }
+                  if (!wasInApp) return;
                 }
                 const err = new Error(errMsg);
                 if (typeof failureHandler === 'function') failureHandler(err, userObject);
@@ -10070,11 +10072,18 @@
     setDefaultDates();
     setupEventListeners();
 
-    if (sessionStorage.getItem('smartdash-auth') === 'true') {
+    const isExternal = !window.location.href.includes('script.google.com');
+    const hasAuth = sessionStorage.getItem('smartdash-auth') === 'true';
+    const hasApiToken = !!sessionStorage.getItem('smartdash-api-token');
+
+    if (hasAuth && (!isExternal || hasApiToken)) {
       document.getElementById('login-panel').style.display = 'none';
       document.getElementById('app-shell').style.display = 'block';
       loadInitialData();
     } else {
+      if (hasAuth && isExternal && !hasApiToken) {
+        sessionStorage.removeItem('smartdash-auth');
+      }
       document.getElementById('app-loader').style.display = 'none';
       document.getElementById('login-panel').style.display = 'flex';
     }
@@ -10148,7 +10157,9 @@
         if (res && res.success) {
           sessionStorage.setItem('smartdash-auth', 'true');
           sessionStorage.setItem('smartdash-token', res.token);
+          if (res.token) sessionStorage.setItem('smartdash-api-token', res.token);
           sessionStorage.setItem('smartdash-email', email);
+          if (typeof loadGatewaySettingsUI === 'function') loadGatewaySettingsUI();
           document.getElementById('login-panel').style.display = 'none';
           document.getElementById('app-shell').style.display = 'block';
           APP.state.dbStartDate = start;
@@ -22232,6 +22243,7 @@
 
   function loadGatewaySettingsUI() {
     _populateGatewaySettingsForm(getCachedGatewaySettings());
+    if (sessionStorage.getItem('smartdash-auth') !== 'true') return;
     google.script.run
       .withSuccessHandler(function (res) {
         if (res && res.success && res.settings) {

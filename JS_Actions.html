@@ -4848,6 +4848,7 @@
 
   function loadGatewaySettingsUI() {
     _populateGatewaySettingsForm(getCachedGatewaySettings());
+    if (sessionStorage.getItem('smartdash-auth') !== 'true') return;
     google.script.run
       .withSuccessHandler(function (res) {
         if (res && res.success && res.settings) {
