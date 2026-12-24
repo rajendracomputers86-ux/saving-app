@@ -9015,7 +9015,7 @@ function _getDefaultGatewaySettings() {
     whatsapp: {
       mode: 'unofficial', // 'unofficial' | 'official' | 'web'
       baseUrl: (props.getProperty('WA_API_BASE_URL') || 'https://wa-personal-api.onrender.com').replace(/\/+$/, ''),
-      apiKey: props.getProperty('WA_API_KEY') || 'wa_bbe7b49986e77b2976476c2863b91044b433442dae233e5e',
+      apiKey: props.getProperty('WA_API_KEY') || '',
       phoneId: props.getProperty('WA_API_PHONE_ID') || '',
       officialBaseUrl: 'https://graph.facebook.com/v19.0',
       officialPhoneNumberId: '',
