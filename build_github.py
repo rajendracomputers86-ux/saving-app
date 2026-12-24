@@ -15,8 +15,8 @@ def main():
     os.makedirs(DOCS_DIR, exist_ok=True)
     html = read_text('Index.html')
 
-    # Inject config.js right before </head> so SMARTDASH_API_URL loads first
-    html = html.replace('</head>', '  <script src="config.js"></script>\n</head>', 1)
+    # Inject config.js & PWA manifest right before </head>
+    html = html.replace('</head>', '  <link rel="manifest" href="manifest.json">\n  <meta name="theme-color" content="#1B8AAE">\n  <script src="config.js"></script>\n</head>', 1)
 
     def repl(match):
         inc_name = match.group(1).strip()
