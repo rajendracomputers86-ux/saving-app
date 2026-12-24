@@ -200,6 +200,10 @@ function doGet(e) {
       return ContentService.createTextOutput(JSON.stringify({ ok: true, message: 'SmartDash GAS API Online' }))
         .setMimeType(ContentService.MimeType.JSON);
     }
+    if (e && e.parameter && e.parameter.api === 'call' && e.parameter.payload) {
+      const req = JSON.parse(e.parameter.payload);
+      return _dispatchApiCall(req);
+    }
     const template = HtmlService.createTemplateFromFile('Index');
     return template.evaluate()
       .setTitle('SmartDash Finance — By Rajendra')
@@ -212,23 +216,16 @@ function doGet(e) {
   }
 }
 
-/**
- * JSON API endpoint for external hosting (e.g. GitHub Pages).
- * Dispatches google.script.run calls sent as POST { fn, args }.
- */
-function doPost(e) {
+function _dispatchApiCall(req) {
   try {
-    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
-    const req = JSON.parse(raw);
-    const fnName = String(req.fn || '').trim();
-    const args = Array.isArray(req.args) ? req.args : [];
+    const fnName = String((req && req.fn) || '').trim();
+    const args = (req && Array.isArray(req.args)) ? req.args : [];
 
     if (fnName === 'ping') {
       return ContentService.createTextOutput(JSON.stringify({ ok: true, result: 'pong' }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    // Public functions allowed before login
     const publicFns = {
       ping: 1,
       loginUser: 1,
@@ -247,7 +244,7 @@ function doPost(e) {
     }
 
     if (!publicFns[fnName]) {
-      const token = String(req.token || '').trim();
+      const token = String((req && req.token) || '').trim();
       if (!token || !_isValidSessionToken(token)) {
         return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unauthorized: Please login first.' }))
           .setMimeType(ContentService.MimeType.JSON);
@@ -264,6 +261,21 @@ function doPost(e) {
     const result = targetFn.apply(null, args);
     return ContentService.createTextOutput(JSON.stringify({ ok: true, result: result }))
       .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err && err.message ? err.message : String(err) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+/**
+ * JSON API endpoint for external hosting (e.g. GitHub Pages).
+ * Dispatches google.script.run calls sent as POST { fn, args }.
+ */
+function doPost(e) {
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+    return _dispatchApiCall(req);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err && err.message ? err.message : String(err) }))
       .setMimeType(ContentService.MimeType.JSON);

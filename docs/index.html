@@ -9853,37 +9853,60 @@
               return;
             }
             const token = sessionStorage.getItem('smartdash-api-token') || '';
+            const payloadObj = { fn: String(prop), args: args, token: token };
+            const payloadStr = JSON.stringify(payloadObj);
+
+            const handleJson = function (data) {
+              if (data && data.ok) {
+                if ((String(prop) === 'loginUser' || String(prop) === 'loginAndGetInitialData') && data.result && data.result.success && data.result.token) {
+                  sessionStorage.setItem('smartdash-api-token', data.result.token);
+                }
+                if (typeof successHandler === 'function') successHandler(data.result, userObject);
+              } else {
+                const errMsg = (data && data.error) ? data.error : 'Server error';
+                if (errMsg.indexOf('Unauthorized') !== -1) {
+                  sessionStorage.removeItem('smartdash-api-token');
+                  sessionStorage.removeItem('smartdash-auth');
+                  const appShell = document.getElementById('app-shell');
+                  const loginPanel = document.getElementById('login-panel');
+                  if (appShell) appShell.style.display = 'none';
+                  if (loginPanel) {
+                    loginPanel.style.display = 'flex';
+                    loginPanel.style.opacity = '1';
+                  }
+                }
+                const err = new Error(errMsg);
+                if (typeof failureHandler === 'function') failureHandler(err, userObject);
+              }
+            };
+
+            const tryGetFallback = function (origErr) {
+              if (payloadStr.length > 1800) {
+                if (typeof failureHandler === 'function') failureHandler(origErr, userObject);
+                return;
+              }
+              const sep = apiUrl.indexOf('?') === -1 ? '?' : '&';
+              const getUrl = apiUrl + sep + 'api=call&payload=' + encodeURIComponent(payloadStr);
+              fetch(getUrl, { method: 'GET', mode: 'cors', redirect: 'follow', credentials: 'omit' })
+                .then(function (r) { return r.json(); })
+                .then(handleJson)
+                .catch(function (err2) {
+                  if (typeof failureHandler === 'function') failureHandler(err2 || origErr, userObject);
+                });
+            };
+
             fetch(apiUrl, {
               method: 'POST',
+              mode: 'cors',
+              redirect: 'follow',
+              credentials: 'omit',
               headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify({ fn: String(prop), args: args, token: token })
+              body: payloadStr
             })
               .then(function (r) { return r.json(); })
-              .then(function (data) {
-                if (data && data.ok) {
-                  if ((String(prop) === 'loginUser' || String(prop) === 'loginAndGetInitialData') && data.result && data.result.success && data.result.token) {
-                    sessionStorage.setItem('smartdash-api-token', data.result.token);
-                  }
-                  if (typeof successHandler === 'function') successHandler(data.result, userObject);
-                } else {
-                  const errMsg = (data && data.error) ? data.error : 'Server error';
-                  if (errMsg.indexOf('Unauthorized') !== -1) {
-                    sessionStorage.removeItem('smartdash-api-token');
-                    sessionStorage.removeItem('smartdash-auth');
-                    const appShell = document.getElementById('app-shell');
-                    const loginPanel = document.getElementById('login-panel');
-                    if (appShell) appShell.style.display = 'none';
-                    if (loginPanel) {
-                      loginPanel.style.display = 'flex';
-                      loginPanel.style.opacity = '1';
-                    }
-                  }
-                  const err = new Error(errMsg);
-                  if (typeof failureHandler === 'function') failureHandler(err, userObject);
-                }
-              })
+              .then(handleJson)
               .catch(function (err) {
-                if (typeof failureHandler === 'function') failureHandler(err, userObject);
+                tryGetFallback(err);
               });
           };
         }
@@ -10143,9 +10166,37 @@
         }
       })
       .withFailureHandler((err) => {
+        const msg = err && err.message ? err.message : String(err || '');
+        if (msg.indexOf('Unknown function') !== -1) {
+          // Fallback if GAS backend hasn't been re-deployed with loginAndGetInitialData yet
+          google.script.run
+            .withSuccessHandler((res2) => {
+              btn.disabled = false;
+              btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
+              if (res2 && res2.success) {
+                sessionStorage.setItem('smartdash-auth', 'true');
+                sessionStorage.setItem('smartdash-token', res2.token);
+                sessionStorage.setItem('smartdash-email', email);
+                document.getElementById('login-panel').style.display = 'none';
+                document.getElementById('app-shell').style.display = 'block';
+                showLoader();
+                loadInitialData();
+                if (window._resetAutoLogout) window._resetAutoLogout();
+              } else {
+                showToast((res2 && res2.message) || 'Login failed', 'error');
+              }
+            })
+            .withFailureHandler((err2) => {
+              btn.disabled = false;
+              btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
+              showToast(err2.message || 'Login failed', 'error');
+            })
+            .loginUser(email, password);
+          return;
+        }
         btn.disabled = false;
         btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
-        showToast(err.message, 'error');
+        showToast(msg || 'Login failed', 'error');
       })
       .loginAndGetInitialData(email, password, start, end, 'custom');
   }
