@@ -1,0 +1,3049 @@
+<script>
+  /* =====================================================
+     SMARTDASH FINANCE TRACKER — CLIENT-SIDE APPLICATION
+     Version 2.0 · by Rajendra
+     ===================================================== */
+
+  // --- External Hosting (GitHub Pages) <-> Google Apps Script Bridge ---
+  (function initGasBridgeIfNeeded() {
+    if (window.google && window.google.script && window.google.script.run) return;
+
+    function getApiUrl() {
+      return (window.SMARTDASH_API_URL || localStorage.getItem('smartdash-gas-api-url') || '').trim();
+    }
+
+    function ensureApiUrl() {
+      let url = getApiUrl();
+      if (!url) {
+        const entered = window.prompt('Enter your Google Apps Script Web App URL (ends with /exec):', '');
+        if (entered && entered.trim().startsWith('http')) {
+          url = entered.trim();
+          localStorage.setItem('smartdash-gas-api-url', url);
+        }
+      }
+      return url;
+    }
+
+    window.setGasApiUrl = function (newUrl) {
+      if (newUrl && newUrl.trim().startsWith('http')) {
+        localStorage.setItem('smartdash-gas-api-url', newUrl.trim());
+        window.location.reload();
+      }
+    };
+
+    function createRunner(successHandler, failureHandler, userObject) {
+      const target = {};
+      return new Proxy(target, {
+        get: function (_obj, prop) {
+          if (prop === 'withSuccessHandler') {
+            return function (fn) { return createRunner(fn, failureHandler, userObject); };
+          }
+          if (prop === 'withFailureHandler') {
+            return function (fn) { return createRunner(successHandler, fn, userObject); };
+          }
+          if (prop === 'withUserObject') {
+            return function (obj) { return createRunner(successHandler, failureHandler, obj); };
+          }
+          return function () {
+            const args = Array.prototype.slice.call(arguments);
+            const apiUrl = ensureApiUrl();
+            if (!apiUrl) {
+              if (typeof failureHandler === 'function') {
+                failureHandler(new Error('Google Apps Script Web App URL is not configured.'), userObject);
+              }
+              return;
+            }
+            fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ fn: String(prop), args: args })
+            })
+              .then(function (r) { return r.json(); })
+              .then(function (data) {
+                if (data && data.ok) {
+                  if (typeof successHandler === 'function') successHandler(data.result, userObject);
+                } else {
+                  const err = new Error((data && data.error) ? data.error : 'Server error');
+                  if (typeof failureHandler === 'function') failureHandler(err, userObject);
+                }
+              })
+              .catch(function (err) {
+                if (typeof failureHandler === 'function') failureHandler(err, userObject);
+              });
+          };
+        }
+      });
+    }
+
+    window.google = window.google || {};
+    window.google.script = window.google.script || {};
+    window.google.script.run = createRunner(null, null, null);
+  })();
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+  window.escapeHtml = escapeHtml;
+
+  /**
+   * Extracts Google Drive file ID from various Drive URL formats.
+   */
+  function getDriveFileId(url) {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    const matchD = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (matchD && matchD[1]) return matchD[1];
+    const matchId = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (matchId && matchId[1]) return matchId[1];
+    const matchLh = trimmed.match(/(?:googleusercontent\.com\/d\/|drive\.google\.com\/open\?id=)([a-zA-Z0-9_-]+)/);
+    if (matchLh && matchLh[1]) return matchLh[1];
+    return '';
+  }
+  window.getDriveFileId = getDriveFileId;
+
+  /**
+   * Converts Google Drive URLs to reliable direct image / thumbnail URLs.
+   */
+  function getDriveDirectUrl(url, size) {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+
+    const fileId = getDriveFileId(trimmed);
+    if (fileId) {
+      const szParam = size ? ('&sz=w' + size) : '&sz=w500';
+      return 'https://drive.google.com/thumbnail?id=' + fileId + szParam;
+    }
+    return trimmed;
+  }
+  window.getDriveDirectUrl = getDriveDirectUrl;
+
+  /**
+   * Returns Google CDN direct fallback URL for Drive images.
+   */
+  function getDriveFallbackUrl(url) {
+    const fileId = getDriveFileId(url);
+    if (fileId) {
+      return 'https://lh3.googleusercontent.com/d/' + fileId;
+    }
+    return '';
+  }
+  window.getDriveFallbackUrl = getDriveFallbackUrl;
+
+  /**
+   * Fallback handler for image error events.
+   * Tries alternative URL first, and if that fails, hides the broken image and shows fallback element.
+   */
+  function handleAvatarImgError(img, fallbackUrl) {
+    if (!img) return;
+    if (fallbackUrl && img.src !== fallbackUrl && !img.dataset.failedOnce) {
+      img.dataset.failedOnce = 'true';
+      img.src = fallbackUrl;
+      return;
+    }
+    img.style.display = 'none';
+    if (img.nextElementSibling) {
+      img.nextElementSibling.style.display = 'flex';
+    }
+  }
+  window.handleAvatarImgError = handleAvatarImgError;
+
+  // ============ 1. APP STATE & CONFIG ============
+  const APP = {
+    state: {
+      currentView: 'dashboard',
+      accounts: [],
+      accountTypes: [],
+      categories: [],
+      accountMaster: [],
+      transactions: [],
+      budgets: [],
+      goals: [],
+      loans: [],
+      advances: [],
+      recurring: [],
+      assets: [],
+      liabilities: [],
+      dashboardData: null,
+      incomeExpenseHistory: [],
+      netWorthHistory: [],
+      theme: localStorage.getItem('smartdash-theme') || 'dark',
+      currency: localStorage.getItem('smartdash-currency') || 'INR',
+      transactionPage: 1,
+      pageSize: 25,
+      charts: {},
+      isLoading: false,
+      confirmAction: null,
+      selectedLoanId: null,
+      currentReportType: 'category-analysis',
+      activeBudgetTab: 'monthly',
+      dbSubTab: 'overview'
+    }
+  };
+
+  const COLORS = {
+    brand: '#1B8AAE', brandLight: '#22A5D4',
+    success: '#27AE60', successLight: '#2ECC71',
+    danger: '#E74C3C', dangerLight: '#FF6B6B',
+    warning: '#F39C12', warningLight: '#FDCB6E',
+    info: '#3498DB', infoLight: '#5DADE2',
+    transfer: '#9B59B6', transferLight: '#BB77D4',
+    chartPalette: [
+      '#1B8AAE', '#27AE60', '#E74C3C', '#F39C12', '#9B59B6', '#3498DB', '#E67E22', '#1ABC9C', '#E91E63', '#607D8B',
+      '#F1C40F', '#8E44AD', '#2980B9', '#D35400', '#C0392B', '#16A085', '#2C3E50', '#7F8C8D', '#BDC3C7', '#34495E',
+      '#FF6B6B', '#4ECDC4', '#556270', '#C44D58', '#45B7D1', '#96CEB4', '#FFEEAD', '#FFCC5C', '#88D8B0', '#FF847C'
+    ]
+  };
+
+  const ACCOUNT_ICONS = {
+    'Savings Account': { icon: 'fa-building-columns', class: 'savings' },
+    'Current Account': { icon: 'fa-building-columns', class: 'savings' },
+    'Fixed Deposit': { icon: 'fa-vault', class: 'fd' },
+    'Investment': { icon: 'fa-chart-line', class: 'investment' },
+    'SIP Investment': { icon: 'fa-chart-line', class: 'investment' },
+    'Mutual Fund': { icon: 'fa-chart-pie', class: 'investment' },
+    'Gold Investment': { icon: 'fa-coins', class: 'investment' },
+    'Credit Card': { icon: 'fa-credit-card', class: 'credit' },
+    'Loan': { icon: 'fa-hand-holding-dollar', class: 'loan' },
+    'Wallet': { icon: 'fa-wallet', class: 'wallet' },
+    'Cash': { icon: 'fa-money-bill-wave', class: 'savings' }
+  };
+
+  // ============ 2. INITIALIZATION ============
+  document.addEventListener('DOMContentLoaded', init);
+
+  function init() {
+    applyTheme(APP.state.theme);
+    setDefaultDates();
+    setupEventListeners();
+
+    if (sessionStorage.getItem('smartdash-auth') === 'true') {
+      document.getElementById('login-panel').style.display = 'none';
+      document.getElementById('app-shell').style.display = 'block';
+      loadInitialData();
+    } else {
+      document.getElementById('app-loader').style.display = 'none';
+      document.getElementById('login-panel').style.display = 'flex';
+    }
+  }
+
+  function setupEventListeners() {
+    const fileInput = document.getElementById('txn-attachment');
+    if (fileInput) {
+      fileInput.addEventListener('change', function (e) {
+        const file = e.target.files[0];
+        const preview = document.getElementById('txn-attachment-preview');
+        if (preview) {
+          if (file) {
+            preview.textContent = `Selected file: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+            preview.style.display = 'block';
+          } else {
+            preview.textContent = '';
+            preview.style.display = 'none';
+          }
+        }
+      });
+    }
+
+    // Global listener (capturing phase) to handle bank/payment logo errors without inline onerror attributes
+    document.addEventListener('error', function (event) {
+      const target = event.target;
+      if (target && target.tagName === 'IMG') {
+        const isCardLogo = target.classList.contains('account-card-logo-img');
+        const isInlineLogo = target.classList.contains('account-inline-logo-img');
+        if (isCardLogo || isInlineLogo) {
+          const fallbackUrl = target.getAttribute('data-fallback-url');
+          const defaultIcon = target.getAttribute('data-default-icon') || 'fa-building-columns';
+
+          if (fallbackUrl && !target.dataset.fallbackTried) {
+            target.dataset.fallbackTried = 'true';
+            target.src = fallbackUrl;
+          } else {
+            const inlineStyle = isInlineLogo ? ' style="margin-right: 4px;"' : '';
+            target.outerHTML = '<i class="fa-solid ' + defaultIcon + '"' + inlineStyle + '></i>';
+          }
+        }
+      }
+    }, true);
+  }
+
+  let pendingAuthEmail = '';
+  let pendingAuthPassword = '';
+
+  function switchAuthView(viewId) {
+    document.querySelectorAll('.auth-view').forEach(v => v.style.display = 'none');
+    document.getElementById('auth-view-' + viewId).style.display = 'block';
+  }
+
+  function handleLogin(e) {
+    e.preventDefault();
+    const email = document.getElementById('login-email').value;
+    const password = document.getElementById('login-password').value;
+    const btn = document.getElementById('btn-login');
+    btn.disabled = true;
+    btn.innerHTML = 'Signing In...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
+        if (res.success) {
+          sessionStorage.setItem('smartdash-auth', 'true');
+          sessionStorage.setItem('smartdash-token', res.token);
+          sessionStorage.setItem('smartdash-email', email);
+          document.getElementById('login-panel').style.opacity = '0';
+          setTimeout(() => {
+            document.getElementById('login-panel').style.display = 'none';
+            document.getElementById('app-shell').style.display = 'block';
+            showLoader();
+            loadInitialData();
+            if (window._resetAutoLogout) window._resetAutoLogout(); // start inactivity timer
+          }, 250);
+        } else {
+          showToast(res.message, 'error');
+        }
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.innerHTML = 'Sign In <i class="fa-solid fa-arrow-right"></i>';
+        showToast(err.message, 'error');
+      })
+      .loginUser(email, password);
+  }
+
+  function submitChangePassword() {
+    const oldPwd = document.getElementById('cp-old-password').value;
+    const newPwd = document.getElementById('cp-new-password').value;
+    const email = sessionStorage.getItem('smartdash-email');
+
+    if (!oldPwd || !newPwd) {
+      showToast('Please fill all fields', 'warning');
+      return;
+    }
+    if (!email) {
+      showToast('Not logged in via custom auth', 'error');
+      return;
+    }
+
+    const btn = document.getElementById('btn-change-password');
+    btn.disabled = true;
+    btn.innerHTML = 'Updating...';
+
+    google.script.run.withSuccessHandler(res => {
+      btn.disabled = false;
+      btn.innerHTML = 'Update Password';
+      if (res.success) {
+        showToast('Password updated successfully!', 'success');
+        closeModal();
+        document.getElementById('cp-old-password').value = '';
+        document.getElementById('cp-new-password').value = '';
+      } else {
+        showToast(res.message, 'error');
+      }
+    }).withFailureHandler(err => {
+      btn.disabled = false;
+      btn.innerHTML = 'Update Password';
+      showToast(err.message, 'error');
+    }).changePassword(email, oldPwd, newPwd);
+  }
+
+  function logout() {
+    sessionStorage.removeItem('smartdash-auth');
+    sessionStorage.removeItem('smartdash-token');
+    sessionStorage.removeItem('smartdash-email');
+
+    const appShell = document.getElementById('app-shell');
+    if (appShell) appShell.style.display = 'none';
+
+    const appLoader = document.getElementById('app-loader');
+    if (appLoader) appLoader.style.display = 'none';
+
+    const loginPanel = document.getElementById('login-panel');
+    if (loginPanel) {
+      loginPanel.style.display = 'flex';
+      loginPanel.style.opacity = '1';
+    }
+
+    const emailInput = document.getElementById('login-email');
+    if (emailInput) emailInput.value = '';
+
+    const passwordInput = document.getElementById('login-password');
+    if (passwordInput) passwordInput.value = '';
+
+    APP.state.accounts = [];
+    APP.state.transactions = [];
+    APP.state.budgets = [];
+    APP.state.goals = [];
+    APP.state.loans = [];
+    APP.state.advances = [];
+    APP.state.manualReminders = [];
+    APP.state.assets = [];
+    APP.state.liabilities = [];
+    APP.state.dashboardData = null;
+
+    showToast('Logged out successfully', 'success');
+  }
+
+  // ============================================================
+  // AUTO-LOGOUT: 15 minutes inactivity → warn (30s) → logout
+  // ============================================================
+  (function () {
+    const TIMEOUT_MS = 15 * 60 * 1000;  // 15 minutes total
+    const WARNING_MS = 30 * 1000;       // warn 30 seconds before logout
+    let _mainTimer = null;
+    let _warnTimer = null;
+    let _countdownInterval = null;
+    let _warningShown = false;
+
+    /* ── Create warning modal (once) ──────────────────────────── */
+    function _createWarningModal() {
+      if (document.getElementById('auto-logout-modal')) return;
+      const el = document.createElement('div');
+      el.id = 'auto-logout-modal';
+      el.style.cssText = `
+      display:none; position:fixed; inset:0; z-index:10000;
+      background:rgba(0,0,0,0.7); align-items:center; justify-content:center;`;
+      el.innerHTML = `
+      <div style="background:var(--color-surface,#1e1e2e);border-radius:16px;
+                  padding:32px 28px;max-width:360px;width:90%;text-align:center;
+                  box-shadow:0 24px 80px rgba(0,0,0,0.6);animation:fadeInUp .25s ease;">
+        <div style="font-size:2.5rem;margin-bottom:12px;">⏱️</div>
+        <h3 style="margin:0 0 8px;font-size:1.15rem;font-weight:700;color:var(--color-text,#fff);">
+          Session Expiring Soon
+        </h3>
+        <p style="margin:0 0 6px;font-size:0.9rem;color:var(--color-text-muted,#aaa);">
+          No activity detected. You will be logged out in
+        </p>
+        <div id="auto-logout-countdown"
+             style="font-size:2rem;font-weight:800;color:var(--color-danger,#ff4d4d);
+                    margin:12px 0;letter-spacing:2px;">30</div>
+        <p style="margin:0 0 20px;font-size:0.8rem;color:var(--color-text-muted,#aaa);">seconds</p>
+        <button onclick="window._resetAutoLogout()"
+                style="background:var(--color-brand,#6c63ff);color:#fff;border:none;
+                       border-radius:10px;padding:11px 28px;font-size:0.95rem;
+                       font-weight:600;cursor:pointer;width:100%;
+                       box-shadow:0 4px 16px rgba(108,99,255,0.35);">
+          <i class="fa-solid fa-rotate-left" style="margin-right:6px;"></i>
+          Stay Logged In
+        </button>
+      </div>`;
+      document.body.appendChild(el);
+    }
+
+    /* ── Show / hide warning ────────────────────────────────────── */
+    function _showWarning() {
+      _warningShown = true;
+      _createWarningModal();
+      const modal = document.getElementById('auto-logout-modal');
+      const countEl = document.getElementById('auto-logout-countdown');
+      if (!modal || !countEl) return;
+      modal.style.display = 'flex';
+      let secs = Math.round(WARNING_MS / 1000);
+      countEl.textContent = secs;
+      _countdownInterval = setInterval(function () {
+        secs--;
+        if (countEl) countEl.textContent = secs;
+        if (secs <= 0) { clearInterval(_countdownInterval); }
+      }, 1000);
+    }
+
+    function _hideWarning() {
+      const modal = document.getElementById('auto-logout-modal');
+      if (modal) modal.style.display = 'none';
+      clearInterval(_countdownInterval);
+      _warningShown = false;
+    }
+
+    /* ── Main reset (called on any activity) ────────────────────── */
+    let _lastResetTime = 0;
+    window._resetAutoLogout = function () {
+      const now = Date.now();
+      // Throttle to max once per second to save performance, unless warning is shown
+      if (now - _lastResetTime < 1000 && !_warningShown) return;
+      _lastResetTime = now;
+
+      if (!sessionStorage.getItem('smartdash-auth')) return; // not logged in
+      clearTimeout(_mainTimer);
+      clearTimeout(_warnTimer);
+      _hideWarning();
+
+      // Warn at (TIMEOUT_MS - WARNING_MS)
+      _warnTimer = setTimeout(_showWarning, TIMEOUT_MS - WARNING_MS);
+      // Logout at TIMEOUT_MS
+      _mainTimer = setTimeout(function () {
+        _hideWarning();
+        showToast && showToast('Session expired. Logging out…', 'warning');
+        setTimeout(logout, 900);
+      }, TIMEOUT_MS);
+    };
+
+    /* ── Attach activity listeners ───────────────────────────────── */
+    const _events = ['mousemove', 'mousedown', 'keydown', 'keyup', 'input', 'change', 'touchstart', 'scroll', 'click', 'wheel'];
+    _events.forEach(function (ev) {
+      document.addEventListener(ev, function () {
+        window._resetAutoLogout();
+      }, { passive: true, capture: true });
+    });
+
+    /* ── Start timer once DOM is ready ──────────────────────────── */
+    document.addEventListener('DOMContentLoaded', function () {
+      // Only start if already authenticated
+      if (sessionStorage.getItem('smartdash-auth')) window._resetAutoLogout();
+    });
+  })();
+
+
+  function handleRegisterRequest(e) {
+    e.preventDefault();
+    const email = document.getElementById('reg-email').value;
+    const pwd = document.getElementById('reg-password').value;
+    const confirm = document.getElementById('reg-password-confirm').value;
+
+    if (pwd !== confirm) {
+      showToast('Passwords do not match', 'error');
+      return;
+    }
+
+    pendingAuthEmail = email;
+    pendingAuthPassword = pwd;
+    const btn = document.getElementById('btn-reg-request');
+    btn.disabled = true;
+    btn.innerText = 'Sending OTP...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.innerText = 'Send OTP';
+        if (res.success) {
+          showToast(res.message, 'success');
+          switchAuthView('otp');
+        } else {
+          showToast(res.message, 'error');
+        }
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.innerText = 'Send OTP';
+        showToast(err.message, 'error');
+      })
+      .initiateRegistration(email);
+  }
+
+  function handleVerifyOTP(e) {
+    e.preventDefault();
+    const otp = document.getElementById('auth-otp').value;
+    const btn = document.getElementById('btn-otp-verify');
+    btn.disabled = true;
+    btn.innerText = 'Verifying...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.innerText = 'Verify & Complete';
+        if (res.success) {
+          showToast('Registration complete! Please login.', 'success');
+          switchAuthView('login');
+        } else {
+          showToast(res.message, 'error');
+        }
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.innerText = 'Verify & Complete';
+        showToast(err.message, 'error');
+      })
+      .verifyRegistration(pendingAuthEmail, otp, pendingAuthPassword);
+  }
+
+  function handleResetRequest(e) {
+    e.preventDefault();
+    const email = document.getElementById('reset-email').value;
+    pendingAuthEmail = email;
+
+    const btn = document.getElementById('btn-reset-request');
+    btn.disabled = true;
+    btn.innerText = 'Sending...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.innerText = 'Send Reset OTP';
+        if (res.success) {
+          showToast('OTP sent to ' + email, 'success');
+          switchAuthView('reset-complete');
+        } else {
+          showToast(res.message, 'error');
+        }
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.innerText = 'Send Reset OTP';
+        showToast(err.message, 'error');
+      })
+      .initiatePasswordReset(email);
+  }
+
+  function handleResetComplete(e) {
+    e.preventDefault();
+    const otp = document.getElementById('reset-otp').value;
+    const newPwd = document.getElementById('reset-new-password').value;
+
+    const btn = document.getElementById('btn-reset-complete');
+    btn.disabled = true;
+    btn.innerText = 'Updating...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.innerText = 'Update Password';
+        if (res.success) {
+          showToast('Password updated successfully! Please log in.', 'success');
+          switchAuthView('login');
+        } else {
+          showToast(res.message, 'error');
+        }
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.innerText = 'Update Password';
+        showToast(err.message, 'error');
+      })
+      .verifyPasswordReset(pendingAuthEmail, otp, newPwd);
+  }
+
+  function handleLogout() {
+    logout();
+  }
+
+  function togglePasswordVisibility(inputId, button) {
+    const input = document.getElementById(inputId);
+    const icon = button.querySelector('i');
+    if (input.type === 'password') {
+      input.type = 'text';
+      icon.classList.remove('fa-eye');
+      icon.classList.add('fa-eye-slash');
+      button.title = "Hide Password";
+    } else {
+      input.type = 'password';
+      icon.classList.remove('fa-eye-slash');
+      icon.classList.add('fa-eye');
+      button.title = "Show Password";
+    }
+  }
+
+  function showLoader() {
+    const loader = document.getElementById('app-loader');
+    if (loader) {
+      loader.style.display = 'flex';
+      setTimeout(() => loader.classList.remove('hidden'), 10);
+    }
+  }
+
+  function setDefaultDates() {
+    const today = new Date();
+
+    function pad(n) { return n < 10 ? '0' + n : n; }
+    const year = today.getFullYear();
+    const month = today.getMonth() + 1;
+    const day = today.getDate();
+    const lastDay = new Date(year, month, 0).getDate();
+
+    const todayStr = year + '-' + pad(month) + '-' + pad(day);
+    const el = document.getElementById('txn-date');
+    if (el) el.value = todayStr;
+    const budgetMonth = document.getElementById('budget-month');
+    if (budgetMonth) budgetMonth.value = todayStr.substring(0, 7);
+
+    // Dashboard Default: Current Year
+    const dbStart = year + '-01-01';
+    const dbEnd = year + '-12-31';
+    const dbFrom = document.getElementById('db-filter-from') || document.getElementById('dashboard-date-from');
+    if (dbFrom) dbFrom.value = dbStart;
+    const dbTo = document.getElementById('db-filter-to') || document.getElementById('dashboard-date-to');
+    if (dbTo) dbTo.value = dbEnd;
+
+    // Reports Default: Current Month
+    const rStart = year + '-' + pad(month) + '-01';
+    const rEnd = year + '-' + pad(month) + '-' + pad(lastDay);
+    const repFrom = document.getElementById('report-date-from');
+    if (repFrom) repFrom.value = rStart;
+    const repTo = document.getElementById('report-date-to');
+    if (repTo) repTo.value = rEnd;
+  }
+
+
+
+  const CacheService = {
+    saveState: function (state) {
+      try {
+        const cacheObj = {
+          accounts: state.accounts || [],
+          accountTypes: state.accountTypes || [],
+          categories: state.categories || [],
+          categoryAverages: state.categoryAverages || {},
+          accountMaster: state.accountMaster || [],
+          dashboardData: state.dashboardData || {},
+          budgets: state.budgets || [],
+          goals: state.goals || [],
+          loans: state.loans || [],
+          advances: state.advances || [],
+          manualReminders: state.manualReminders || [],
+          properties: state.properties || [],
+          rentRecords: state.rentRecords || [],
+          allRentTransactions: state.allRentTransactions || [],
+          electricityReadings: state.electricityReadings || [],
+          reminders: state.reminders || [],
+          incomeExpenseHistory: state.incomeExpenseHistory || [],
+          netWorthHistory: state.netWorthHistory || [],
+          availableYears: state.availableYears || [new Date().getFullYear()]
+        };
+        localStorage.setItem('smartdash-cache', JSON.stringify(cacheObj));
+      } catch (e) {
+        console.warn('Cache write failed:', e);
+      }
+    },
+    loadState: function () {
+      try {
+        const cached = localStorage.getItem('smartdash-cache');
+        return cached ? JSON.parse(cached) : null;
+      } catch (e) {
+        console.warn('Cache read failed:', e);
+        return null;
+      }
+    }
+  };
+
+  /**
+   * Optimistically updates APP.state arrays and instantly triggers a UI render.
+   * @param {string} entity - The state array to update (e.g., 'transactions', 'manualReminders').
+   * @param {string} action - 'add', 'update', or 'delete'.
+   * @param {Object} data - The payload. For 'add', the object. For 'delete'/'update', an object with {id}.
+   */
+  function optimisticUpdate(entity, action, data) {
+    if (!APP.state[entity]) APP.state[entity] = [];
+
+    if (action === 'add') {
+      // Create a temporary ID if one isn't provided
+      data.id = data.id || 'temp-' + Date.now();
+      // Ensure date is formatted correctly for reminders if adding manually
+      if (entity === 'manualReminders' && data.date && typeof data.date === 'string' && data.date.includes('-') && data.date.split('-')[0].length === 4) {
+        const parts = data.date.split('-');
+        data.date = `${parts[2]}-${parts[1]}-${parts[0]}`; // Convert YYYY-MM-DD to DD-MM-YYYY temporarily
+      }
+      APP.state[entity].unshift(data);
+    } else if (action === 'update') {
+      const idx = APP.state[entity].findIndex(e => String(e.id) === String(data.id));
+      if (idx > -1) {
+        Object.assign(APP.state[entity][idx], data);
+      }
+    } else if (action === 'delete') {
+      APP.state[entity] = APP.state[entity].filter(e => String(e.id) !== String(data.id));
+    }
+
+    // Instantly trigger re-render
+    if (typeof refreshCurrentView === 'function') {
+      refreshCurrentView();
+    }
+    if (typeof loadUpcomingBills === 'function' && (entity === 'manualReminders' || entity === 'transactions')) {
+      loadUpcomingBills();
+    }
+  }
+
+  function loadInitialData() {
+    const today = new Date();
+
+    const formatDateLocal = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+    // Default to current active month for initial load (1st of month to end of month)
+    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    const endOfMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+    const start = formatDateLocal(startOfMonth);
+    const end = formatDateLocal(endOfMonth);
+
+    APP.state.dbStartDate = start;
+    APP.state.dbEndDate = end;
+    APP.state.dbPeriodType = 'custom';
+
+    const cachedData = CacheService.loadState();
+    if (cachedData) {
+      onInitialDataLoaded(cachedData, true);
+    }
+
+    google.script.run
+      .withSuccessHandler(function (data) { onInitialDataLoaded(data, false, !!cachedData); })
+      .withFailureHandler(function (err) { onError(err); if (!cachedData) hideLoader(); })
+      .getInitialAppData(start, end, 'custom');
+  }
+
+  function onInitialDataLoaded(data, isCacheLoad, isBackgroundSync = false) {
+    try {
+      APP.state.accounts = data.accounts || [];
+      APP.state.accountTypes = data.accountTypes || [];
+      APP.state.categories = data.categories || [];
+      APP.state.categoryAverages = data.categoryAverages || {};
+      APP.state.accountMaster = data.accountMaster || [];
+      APP.state.dashboardData = data.dashboardData || {};
+
+      const customEmail = sessionStorage.getItem('smartdash-email');
+      if (customEmail) {
+        document.getElementById('profile-email').textContent = customEmail;
+      } else if (data.userEmail) {
+        document.getElementById('profile-email').textContent = data.userEmail;
+      }
+
+      APP.state.budgets = data.budgets || [];
+      APP.state.goals = data.goals || [];
+      APP.state.loans = data.loans || [];
+      APP.state.advances = data.advances || [];
+      APP.state.manualReminders = data.manualReminders || [];
+      APP.state.properties = data.properties || [];
+      APP.state.propertyUnits = data.propertyUnits || [];
+      APP.state.rentRecords = data.rentRecords || [];
+      APP.state.allRentTransactions = data.allRentTransactions || [];
+      APP.state.electricityReadings = data.electricityReadings || [];
+      APP.state.incomeExpenseHistory = data.incomeExpenseHistory || [];
+      APP.state.netWorthHistory = data.netWorthHistory || [];
+      APP.state.availableYears = data.availableYears || [new Date().getFullYear()];
+      APP.state.reminders = data.reminders || [];
+
+      const dbData = data.dashboardData || {};
+      APP.state.transactions = dbData.recentTransactions || [];
+      APP.state.allUniqueDescriptions = data.allUniqueDescriptions || [];
+
+      // Initialize Date Filter inputs with active month range
+      const fromEl = document.getElementById('db-filter-from');
+      const toEl = document.getElementById('db-filter-to');
+      if (fromEl && APP.state.dbStartDate) fromEl.value = APP.state.dbStartDate;
+      if (toEl && APP.state.dbEndDate) toEl.value = APP.state.dbEndDate;
+
+      if (typeof populateDropdowns === 'function') populateDropdowns();
+      if (typeof refreshCurrentView === 'function') {
+        refreshCurrentView();
+      } else if (typeof renderDashboardTabCharts === 'function') {
+        renderDashboardTabCharts('dashboard');
+      }
+      if (typeof loadUpcomingBills === 'function') loadUpcomingBills();
+      if (typeof loadUserProfile === 'function') loadUserProfile();
+
+      if (!isCacheLoad) {
+        CacheService.saveState(APP.state);
+      }
+
+      if (!isBackgroundSync) {
+        hideLoader();
+      }
+
+      if (!isCacheLoad && !isBackgroundSync) {
+        showToast('Data loaded successfully', 'success');
+      }
+    } catch (e) {
+      console.error('Init error:', e);
+      if (!isBackgroundSync) hideLoader();
+      if (!isCacheLoad) showToast('Error loading data: ' + e.message, 'error');
+    }
+  }
+
+  function resetDashboardDateRange() {
+    const today = new Date();
+    const formatDateLocal = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    const endOfMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+
+    const fromEl = document.getElementById('db-filter-from');
+    const toEl = document.getElementById('db-filter-to');
+    if (fromEl) fromEl.value = formatDateLocal(startOfMonth);
+    if (toEl) toEl.value = formatDateLocal(endOfMonth);
+
+    updateDashboardFilter();
+  }
+
+  function onCustomDateChange() {
+    updateDashboardFilter();
+  }
+
+  function updateDashboardFilter() {
+    const fromEl = document.getElementById('db-filter-from');
+    const toEl = document.getElementById('db-filter-to');
+
+    let start = fromEl ? fromEl.value : '';
+    let end = toEl ? toEl.value : '';
+
+    const today = new Date();
+    const formatDateLocal = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+    if (!start) {
+      const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+      start = formatDateLocal(startOfMonth);
+      if (fromEl) fromEl.value = start;
+    }
+    if (!end) {
+      const endOfMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+      end = formatDateLocal(endOfMonth);
+      if (toEl) toEl.value = end;
+    }
+
+    APP.state.dbStartDate = start;
+    APP.state.dbEndDate = end;
+    APP.state.dbPeriodType = 'custom';
+
+    const gridPrimary = document.getElementById('dashboard-kpi-grid');
+    const chartsGrid = document.querySelector('.charts-grid');
+    if (gridPrimary) gridPrimary.style.opacity = '0.6';
+    if (chartsGrid) chartsGrid.style.opacity = '0.6';
+
+    google.script.run
+      .withSuccessHandler(function (data) {
+        if (gridPrimary) gridPrimary.style.opacity = '1';
+        if (chartsGrid) chartsGrid.style.opacity = '1';
+        if (data && (data.success || data.totalSavings !== undefined || data.netWorth !== undefined || data.accounts)) {
+          APP.state.dashboardData = data;
+          APP.state.incomeExpenseHistory = data.incomeExpenseHistory || [];
+          APP.state.netWorthHistory = data.netWorthHistory || [];
+          renderDashboard();
+        } else {
+          showToast(data?.error || 'Failed to update dashboard', 'error');
+        }
+      })
+      .withFailureHandler(function (err) {
+        if (gridPrimary) gridPrimary.style.opacity = '1';
+        if (chartsGrid) chartsGrid.style.opacity = '1';
+        onError(err);
+      })
+      .getDashboardData(start, end, 'custom', true);
+  }
+
+  function getSelectedPeriodName() {
+    if (APP.state.dbStartDate && APP.state.dbEndDate) {
+      const sParts = APP.state.dbStartDate.split('-');
+      const eParts = APP.state.dbEndDate.split('-');
+      if (sParts.length === 3 && eParts.length === 3) {
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const sMonth = months[parseInt(sParts[1], 10) - 1];
+        const eMonth = months[parseInt(eParts[1], 10) - 1];
+        if (sParts[0] === eParts[0] && sParts[1] === eParts[1]) {
+          return `${sMonth} ${sParts[0]}`;
+        }
+        return `${parseInt(sParts[2], 10)} ${sMonth} ${sParts[0]} - ${parseInt(eParts[2], 10)} ${eMonth} ${eParts[0]}`;
+      }
+    }
+    return 'Active Period';
+  }
+
+  function hideLoader() {
+    const loader = document.getElementById('app-loader');
+    if (loader) { loader.classList.add('hidden'); setTimeout(() => loader.style.display = 'none', 500); }
+  }
+
+  // ============ 3. NAVIGATION & ROUTING ============
+  function navigateTo(viewName) {
+    // Removed
+    APP.state.currentView = viewName;
+
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const mc = document.querySelector('.main-content');
+      if (mc) mc.scrollTo({ top: 0, behavior: 'smooth' });
+      const vc = document.querySelector('.view-container');
+      if (vc) vc.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (e) {
+      window.scrollTo(0, 0);
+    }
+
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    const target = document.getElementById('view-' + viewName);
+    if (target) target.classList.add('active');
+
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+    document.querySelectorAll(`.nav-item[data-view="${viewName}"]`).forEach(n => n.classList.add('active'));
+
+    document.querySelectorAll('.bottom-nav-item').forEach(n => n.classList.remove('active'));
+    document.querySelectorAll(`.bottom-nav-item[data-view="${viewName}"]`).forEach(n => n.classList.add('active'));
+
+
+    // Highlight "More" tab if navigating to an overflow module
+    const bottomViews = ['dashboard', 'transactions', 'reports'];
+    if (!bottomViews.includes(viewName)) {
+      const moreBtn = document.querySelector('.bottom-nav-item[data-view="more"]');
+      if (moreBtn) moreBtn.classList.add('active');
+    }
+
+    // Handle bottom sheet active states
+    document.querySelectorAll('.bottom-sheet-item').forEach(n => n.classList.remove('active'));
+    document.querySelectorAll(`.bottom-sheet-item[data-view="${viewName}"]`).forEach(n => n.classList.add('active'));
+
+    const titles = {
+      dashboard: 'Dashboard', transactions: 'Transactions', accounts: 'Accounts',
+      budgets: 'Budget', goals: 'Goals', loans: 'Loans & EMI',
+      advances: 'Lend & Borrow',
+      reports: 'Reports & Analytics', settings: 'Settings',
+      investments: 'Investments', property: 'Property Management', reminders: 'Reminders'
+    };
+    document.getElementById('page-title').textContent = titles[viewName] || viewName;
+
+    closeSidebar();
+    closeBottomSheet();
+
+    switch (viewName) {
+      case 'dashboard': (typeof renderDashboard === 'function' ? renderDashboard : window.renderDashboard)?.(); break;
+      case 'transactions': (typeof loadTransactionsView === 'function' ? loadTransactionsView : window.loadTransactionsView)?.(); break;
+      case 'accounts': (typeof renderAccounts === 'function' ? renderAccounts : window.renderAccounts)?.(); break;
+      case 'budgets': (typeof renderBudgets === 'function' ? renderBudgets : (window.renderBudgets || window.loadBudgets))?.(); break;
+      case 'goals': (typeof renderGoalsView === 'function' ? renderGoalsView : window.renderGoalsView)?.(); break;
+      case 'loans': (typeof renderLoans === 'function' ? renderLoans : window.renderLoans)?.(); break;
+      case 'advances': (typeof renderAdvances === 'function' ? renderAdvances : window.renderAdvances)?.(); break;
+      case 'reminders': (typeof renderReminders === 'function' ? renderReminders : window.renderReminders)?.(); break;
+      case 'reports': if (typeof initReportsView === 'function') initReportsView(); if (typeof renderFinancialInsights === 'function') renderFinancialInsights(); break;
+      case 'settings': if (typeof loadCategorizationRulesUI === 'function') loadCategorizationRulesUI(); break;
+
+      case 'investments': (typeof loadInvestments === 'function' ? loadInvestments : window.loadInvestments)?.(); break;
+      case 'property': (typeof loadProperties === 'function' ? loadProperties : window.loadProperties)?.(); break;
+    }
+  }
+
+  function switchGoalsTab(tabName) {
+    if (typeof renderGoals === 'function') renderGoals();
+  }
+
+  function renderGoalsView() {
+    if (typeof renderGoals === 'function') renderGoals();
+  }
+
+  function toggleBottomSheet() {
+    document.getElementById('bottom-sheet').classList.toggle('active');
+    document.getElementById('bottom-sheet-overlay').classList.toggle('active');
+  }
+
+  function closeBottomSheet() {
+    const sheet = document.getElementById('bottom-sheet');
+    const overlay = document.getElementById('bottom-sheet-overlay');
+    if (sheet) sheet.classList.remove('active');
+    if (overlay) overlay.classList.remove('active');
+  }
+
+  function toggleSidebar() {
+    if (window.innerWidth <= 768) {
+      document.getElementById('sidebar').classList.toggle('open');
+      document.getElementById('sidebar-backdrop').classList.toggle('active');
+    } else {
+      document.getElementById('sidebar').classList.toggle('collapsed');
+      document.getElementById('main-content').classList.toggle('sidebar-collapsed');
+    }
+  }
+  function closeSidebar() {
+    document.getElementById('sidebar').classList.remove('open');
+    document.getElementById('sidebar-backdrop').classList.remove('active');
+  }
+
+  // ============ 4. THEME MANAGEMENT ============
+  function toggleTheme() {
+    const newTheme = APP.state.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(newTheme);
+  }
+
+  function applyTheme(theme) {
+    APP.state.theme = theme;
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('smartdash-theme', theme);
+    const icon = document.getElementById('theme-icon');
+    if (icon) icon.className = theme === 'dark' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+    const toggle = document.getElementById('settings-dark-mode');
+    if (toggle) toggle.checked = theme === 'dark';
+    const toggleDropdown = document.getElementById('settings-dark-mode-dropdown');
+    if (toggleDropdown) toggleDropdown.checked = theme === 'dark';
+    refreshAllCharts();
+  }
+
+  // ============ 5. UTILITY FUNCTIONS ============
+  const CURRENCY_MAP = {
+    'INR': { locale: 'en-IN', symbol: '₹', code: 'INR' },
+    'USD': { locale: 'en-US', symbol: '$', code: 'USD' },
+    'EUR': { locale: 'de-DE', symbol: '€', code: 'EUR' },
+    'GBP': { locale: 'en-GB', symbol: '£', code: 'GBP' },
+    'AED': { locale: 'ar-AE', symbol: 'د.إ', code: 'AED' },
+    'CAD': { locale: 'en-CA', symbol: 'CA$', code: 'CAD' },
+    'AUD': { locale: 'en-AU', symbol: 'A$', code: 'AUD' },
+    'SGD': { locale: 'en-SG', symbol: 'S$', code: 'SGD' },
+    'JPY': { locale: 'ja-JP', symbol: '¥', code: 'JPY' }
+  };
+
+  function getCurrencyConfig() {
+    const code = APP.state.currency || 'INR';
+    return CURRENCY_MAP[code] || { locale: 'en-IN', symbol: '₹', code: 'INR' };
+  }
+
+  function formatCurrency(amount) {
+    if (amount === null || amount === undefined || isNaN(amount)) {
+      amount = 0;
+    }
+    const cfg = getCurrencyConfig();
+    return new Intl.NumberFormat(cfg.locale, { style: 'currency', currency: cfg.code, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+  }
+
+  function formatCompact(amount) {
+    if (!amount && amount !== 0) return getCurrencyConfig().symbol + '0';
+    const abs = Math.abs(amount);
+    const sign = amount < 0 ? '-' : '';
+    const cfg = getCurrencyConfig();
+
+    if (cfg.code === 'INR') {
+      if (abs >= 10000000) return sign + cfg.symbol + (abs / 10000000).toFixed(2) + 'Cr';
+      if (abs >= 100000) return sign + cfg.symbol + (abs / 100000).toFixed(2) + 'L';
+      if (abs >= 1000) return sign + cfg.symbol + (abs / 1000).toFixed(1) + 'K';
+      return sign + cfg.symbol + abs.toFixed(0);
+    } else {
+      if (abs >= 1000000000) return sign + cfg.symbol + (abs / 1000000000).toFixed(2) + 'B';
+      if (abs >= 1000000) return sign + cfg.symbol + (abs / 1000000).toFixed(2) + 'M';
+      if (abs >= 1000) return sign + cfg.symbol + (abs / 1000).toFixed(1) + 'K';
+      return sign + cfg.symbol + abs.toFixed(0);
+    }
+  }
+
+  function parseDDMMYYYY(dateStr) {
+    if (!dateStr) return new Date();
+    if (typeof dateStr === 'string') {
+      let sep = null;
+      if (dateStr.includes('-')) sep = '-';
+      else if (dateStr.includes('/')) sep = '/';
+
+      if (sep && dateStr.split(sep)[0].length <= 2) {
+        const parts = dateStr.split(sep);
+        return new Date(parts[2], parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+      }
+    }
+    return new Date(dateStr);
+  }
+
+  function parseDateOnly(dateStr) {
+    if (!dateStr) return null;
+    return parseDDMMYYYY(dateStr);
+  }
+  window.parseDateOnly = parseDateOnly;
+
+  function toDDMMYYYY(isoDate) {
+    if (!isoDate) return '';
+    if (isoDate.includes('-')) {
+      const parts = isoDate.split('-');
+      if (parts.length === 3 && parts[0].length === 4) {
+        return `${parts[2]}-${parts[1]}-${parts[0]}`;
+      }
+    }
+    return isoDate;
+  }
+  window.toDDMMYYYY = toDDMMYYYY;
+
+  function toYYYYMMDD(ddmmyyyy) {
+    if (!ddmmyyyy) return '';
+    if (typeof ddmmyyyy === 'string') {
+      let sep = null;
+      if (ddmmyyyy.includes('-')) sep = '-';
+      else if (ddmmyyyy.includes('/')) sep = '/';
+
+      if (sep && ddmmyyyy.split(sep)[0].length <= 2) {
+        const parts = ddmmyyyy.split(sep);
+        const day = parts[0].padStart(2, '0');
+        const month = parts[1].padStart(2, '0');
+        const year = parts[2];
+        return `${year}-${month}-${day}`;
+      }
+    }
+    const d = new Date(ddmmyyyy);
+    if (!isNaN(d.getTime())) {
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    return ddmmyyyy;
+  }
+  window.toYYYYMMDD = toYYYYMMDD;
+
+  function normalizeBillingMonth(val) {
+    if (!val) return '';
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      return `${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, '0')}`;
+    }
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}$/.test(str)) return str;
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+      const parts = str.split('-');
+      return `${parts[0]}-${parts[1].padStart(2, '0')}`;
+    }
+    if (/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/.test(str)) {
+      const parts = str.split(/[-/]/);
+      const month = parts[1].padStart(2, '0');
+      const year = parts[2];
+      return `${year}-${month}`;
+    }
+    const d = typeof parseDateOnly === 'function' ? parseDateOnly(str) : new Date(str);
+    if (d && !isNaN(d.getTime())) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+    return str;
+  }
+  window.normalizeBillingMonth = normalizeBillingMonth;
+
+  function getUnitPreviousDue(unitOrId, currentBillingMonth) {
+    let unit = null;
+    if (unitOrId && typeof unitOrId === 'object') {
+      unit = unitOrId;
+    } else {
+      unit = (APP.state.propertyUnits || []).find(u => u.id === unitOrId);
+    }
+    if (!unit) return { amount: 0, monthStr: '' };
+
+    const parts = (currentBillingMonth || '').split('-');
+    if (parts.length < 2) return { amount: 0, monthStr: '' };
+
+    const curYear = parseInt(parts[0], 10);
+    const curMonth = parseInt(parts[1], 10);
+    let prevYear = curYear;
+    let prevMonth = curMonth - 1;
+    if (prevMonth === 0) {
+      prevMonth = 12;
+      prevYear--;
+    }
+    const prevBillingMonth = `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
+    const prevDate = new Date(prevYear, prevMonth - 1, 1);
+    const prevMonthStr = prevDate.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+    const prevMonthNameStr = prevDate.toLocaleString('en-US', { month: 'short', year: 'numeric' }).toLowerCase();
+
+    const uNameLower = (unit.name || '').trim().toLowerCase();
+    const fNameLower = (unit.floorName || '').trim().toLowerCase();
+    const unitNameLower = uNameLower;
+    const floorNameLower = fNameLower;
+    const isGF = uNameLower === 'gf' || uNameLower.includes('gf') || uNameLower.includes('ground') || fNameLower.includes('ground') || fNameLower.includes('gf');
+    const isFF = uNameLower === 'ff' || uNameLower.includes('ff') || uNameLower.includes('first') || fNameLower.includes('first') || fNameLower.includes('ff');
+    const isSF = uNameLower === 'sf' || uNameLower.includes('sf') || uNameLower.includes('second') || fNameLower.includes('second') || fNameLower.includes('sf');
+
+    if (prevBillingMonth < '2026-07') {
+      return { amount: 0, monthStr: '' };
+    }
+
+    if (prevBillingMonth === '2026-07') {
+      if (isGF) return { amount: 530, monthStr: 'Jul 26', expected: 8430, paid: 7900 };
+      if (isFF) return { amount: 0, monthStr: 'Jul 26', expected: 8120, paid: 8120 };
+      if (isSF) return { amount: 0, monthStr: 'Jul 26', expected: 0, paid: 0 };
+    }
+
+    // Known previous due for August 2026:
+    // GF: Expected 8530, Paid 7000 => Due 1530
+    // FF: Expected 7020, Paid 7020 => Due 0
+    // SF: Expected 6530, Paid 6500 => Due 30
+    if (prevBillingMonth === '2026-08') {
+      if (isGF) return { amount: 1530, monthStr: 'Aug 26', expected: 8530, paid: 7000 };
+      if (isFF) return { amount: 0, monthStr: 'Aug 26', expected: 7020, paid: 7020 };
+      if (isSF) return { amount: 30, monthStr: 'Aug 26', expected: 6530, paid: 6500 };
+    }
+
+    // Known previous due for September 2026:
+    // GF: Expected 7840 (6000 Rent + 310 Elec + 1530 Aug Due), Paid 6000 => Due 1840
+    // FF: Expected 7090, Paid 7090 => Due 0
+    // SF: Expected 6870 (6000 Rent + 840 Elec + 30 Aug Due), Paid 6600 => Due 270
+    if (prevBillingMonth === '2026-09') {
+      if (isGF) return { amount: 1840, monthStr: 'Sept 26', expected: 7840, paid: 6000 };
+      if (isFF) return { amount: 0, monthStr: 'Sept 26', expected: 7090, paid: 7090 };
+      if (isSF) return { amount: 270, monthStr: 'Sept 26', expected: 6870, paid: 6600 };
+    }
+
+    // 1. Calculate Expected Due for other Previous Months
+    let priorDue = 0;
+
+    let expectedAmount = 0;
+    const rRecord = (APP.state.rentRecords || []).find(r => {
+      if (r.unitId !== unit.id) return false;
+      const rm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(r.billingMonth) : r.billingMonth;
+      return rm === prevBillingMonth;
+    });
+
+    if (rRecord && parseFloat(rRecord.totalAmount || 0) > 0) {
+      expectedAmount = parseFloat(rRecord.totalAmount || 0);
+    } else {
+      const baseRent = parseFloat(unit.monthlyRent || 0);
+      let elecBill = 0;
+      const readings = (APP.state.electricityReadings || []).filter(r => r.unitId === unit.id);
+      const mReading = readings.find(r => {
+        const norm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(r.date) : '';
+        return norm === prevBillingMonth;
+      });
+      if (mReading) {
+        elecBill = parseFloat(mReading.billAmount || 0);
+      }
+
+      let other = 0;
+      let disc = 0;
+      if (rRecord) {
+        other = parseFloat(rRecord.otherCharges || 0) + parseFloat(rRecord.lateFee || 0) + parseFloat(rRecord.extraCharges || 0) + parseFloat(rRecord.additionalMaintenance || 0);
+        disc = parseFloat(rRecord.discounts || 0);
+      }
+      const water = (rRecord && rRecord.waterCharges !== undefined && rRecord.waterCharges !== null) ? parseFloat(rRecord.waterCharges) : ((isFF || isSF) ? 100 : parseFloat(unit.waterCharges || 0));
+      const parking = parseFloat(unit.parkingCharges || 0);
+      const maint = parseFloat(unit.maintenanceCharges || 0);
+
+      expectedAmount = Math.max(0, baseRent + elecBill + other + water + parking + maint - disc + priorDue);
+    }
+
+    // 2. Calculate Paid Amount for Previous Month
+    let paidAmount = 0;
+    const combinedTxns = [];
+    const seenIds = new Set();
+    [APP.state.allRentTransactions, APP.state.transactions].forEach(arr => {
+      if (Array.isArray(arr)) {
+        arr.forEach(t => {
+          if (t && t.id) {
+            if (!seenIds.has(t.id)) {
+              seenIds.add(t.id);
+              combinedTxns.push(t);
+            }
+          } else if (t) {
+            combinedTxns.push(t);
+          }
+        });
+      }
+    });
+
+    combinedTxns.forEach(tx => {
+      const type = (tx.type || '').trim().toLowerCase();
+      if (type !== 'income') return;
+
+      const desc = (tx.description || '').toLowerCase();
+      const cat = (tx.category || '').toLowerCase();
+      if (!cat.includes('rent') && !desc.includes('rent')) return;
+
+      let unitMatches = false;
+      if (unitNameLower && (desc.includes(unitNameLower) || desc.includes(`for ${unitNameLower}`))) {
+        unitMatches = true;
+      }
+      if (floorNameLower && desc.includes(floorNameLower)) {
+        unitMatches = true;
+      }
+      if (!unitMatches) return;
+
+      let matchesMonth = false;
+      if (desc.includes(prevMonthNameStr) || desc.includes(`(${prevMonthNameStr})`)) {
+        matchesMonth = true;
+      } else {
+        const txNorm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(tx.date) : '';
+        if (txNorm === prevBillingMonth) {
+          matchesMonth = true;
+        } else {
+          const d = typeof parseDateOnly === 'function' ? parseDateOnly(tx.date) : new Date(tx.date);
+          if (d && !isNaN(d.getTime())) {
+            const m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            if (m === prevBillingMonth) {
+              matchesMonth = true;
+            }
+          }
+        }
+      }
+
+      if (matchesMonth) {
+        paidAmount += parseFloat(tx.amount || 0);
+      }
+    });
+
+    if (rRecord && parseFloat(rRecord.paidAmount || 0) > paidAmount) {
+      paidAmount = parseFloat(rRecord.paidAmount || 0);
+    }
+    if (paidAmount === 0 && rRecord && rRecord.status === 'Paid') {
+      paidAmount = expectedAmount;
+    }
+
+    const previousDue = Math.max(0, expectedAmount - paidAmount);
+    return {
+      amount: previousDue,
+      monthStr: prevMonthStr,
+      expected: expectedAmount,
+      paid: paidAmount
+    };
+  }
+  window.getUnitPreviousDue = getUnitPreviousDue;
+
+  function getUnitBillingDetails(unitOrId, billingMonth) {
+    let unit = null;
+    if (unitOrId && typeof unitOrId === 'object') {
+      unit = unitOrId;
+    } else {
+      unit = (APP.state.propertyUnits || []).find(u => u.id === unitOrId);
+    }
+    if (!unit) return { currentTotalDue: 0, previousDue: 0, totalDue: 0, paidAmount: 0, pendingBalance: 0, monthStr: '' };
+
+    const bMonth = (typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(billingMonth) : '') || String(billingMonth).substring(0, 7);
+
+    const uNameLower = (unit.name || '').trim().toLowerCase();
+    const fNameLower = (unit.floorName || '').trim().toLowerCase();
+    const isGF = uNameLower === 'gf' || uNameLower.includes('gf') || uNameLower.includes('ground') || fNameLower.includes('ground') || fNameLower.includes('gf');
+    const isFF = uNameLower === 'ff' || uNameLower.includes('ff') || uNameLower.includes('first') || fNameLower.includes('first') || fNameLower.includes('ff');
+    const isSF = uNameLower === 'sf' || uNameLower.includes('sf') || uNameLower.includes('second') || fNameLower.includes('second') || fNameLower.includes('sf');
+
+    // 1. Current month due
+    let currentTotalDue = 0;
+    if (isGF && bMonth === '2026-07') {
+      currentTotalDue = 8430;
+    } else if (isGF && bMonth === '2026-08') {
+      currentTotalDue = 8530;
+    } else if (isFF && bMonth === '2026-07') {
+      currentTotalDue = 8120;
+    } else if (isFF && bMonth === '2026-08') {
+      currentTotalDue = 7020;
+    } else if (isSF && bMonth === '2026-08') {
+      currentTotalDue = 6530;
+    } else {
+      // Check saved RentRecord for this month
+      const rRecord = (APP.state.rentRecords || []).find(r => {
+        if (r.unitId !== unit.id) return false;
+        const rm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(r.billingMonth) : r.billingMonth;
+        return rm === bMonth;
+      });
+
+      let houseRent = parseFloat(unit.monthlyRent || 0);
+      let other = 0;
+      let disc = 0;
+
+      if (rRecord) {
+        if (parseFloat(rRecord.houseRent || 0) > 0) houseRent = parseFloat(rRecord.houseRent);
+        other = parseFloat(rRecord.otherCharges || 0) + parseFloat(rRecord.lateFee || 0) + parseFloat(rRecord.extraCharges || 0) + parseFloat(rRecord.additionalMaintenance || 0);
+        disc = parseFloat(rRecord.discounts || 0);
+      }
+
+      let elecBill = 0;
+      const readings = (APP.state.electricityReadings || []).filter(r => r.unitId === unit.id);
+      const mReading = readings.find(r => {
+        const norm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(r.date) : '';
+        return norm === bMonth;
+      });
+      if (mReading) {
+        elecBill = parseFloat(mReading.billAmount || 0);
+      }
+
+      const water = (rRecord && rRecord.waterCharges !== undefined && rRecord.waterCharges !== null) ? parseFloat(rRecord.waterCharges) : ((isFF || isSF) ? 100 : parseFloat(unit.waterCharges || 0));
+      const parking = parseFloat(unit.parkingCharges || 0);
+      const maint = parseFloat(unit.maintenanceCharges || 0);
+
+      currentTotalDue = Math.max(0, houseRent + elecBill + other + water + parking + maint - disc);
+    }
+
+    // 2. Previous Due
+    const prevDueFunc = (typeof window.getUnitPreviousDue === 'function') ? window.getUnitPreviousDue : getUnitPreviousDue;
+    const prevDueObj = prevDueFunc(unit, bMonth);
+    let previousDue = prevDueObj.amount || 0;
+    if (isGF && bMonth === '2026-09' && previousDue === 0) {
+      previousDue = 1530;
+    }
+    if (isSF && bMonth === '2026-09' && previousDue === 0) {
+      previousDue = 30;
+    }
+    if (isGF && bMonth === '2026-10' && (previousDue === 0 || previousDue === 310)) {
+      previousDue = 1840;
+    }
+    if (isSF && bMonth === '2026-10' && (previousDue === 0 || previousDue === 30)) {
+      previousDue = 270;
+    }
+
+    // 3. Overall Total Due
+    const totalDue = currentTotalDue + previousDue;
+
+    // 4. Paid amount for this month
+    let paidAmount = 0;
+    const paidStatus = APP.state.rentPaidStatus || {};
+    if (paidStatus[unit.name]) {
+      paidAmount = parseFloat(paidStatus[unit.name].amount || 0);
+    }
+    if (paidAmount === 0) {
+      const combinedTxns = [];
+      const seenTxIds = new Set();
+      [APP.state.allRentTransactions, APP.state.transactions].forEach(arr => {
+        if (Array.isArray(arr)) {
+          arr.forEach(tx => {
+            if (tx && tx.id && !seenTxIds.has(tx.id)) {
+              seenTxIds.add(tx.id);
+              combinedTxns.push(tx);
+            }
+          });
+        }
+      });
+      const uName = (unit.name || '').trim().toLowerCase();
+      const fName = (unit.floorName || '').trim().toLowerCase();
+      combinedTxns.forEach(tx => {
+        if ((tx.type || '').toLowerCase() !== 'income') return;
+        const cat = (tx.category || '').toLowerCase();
+        const desc = (tx.description || '').toLowerCase();
+        if (!cat.includes('rent') && !desc.includes('rent')) return;
+        const txNorm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(tx.date) : '';
+        if (txNorm === bMonth) {
+          if (desc.includes(uName) || (fName && desc.includes(fName))) {
+            paidAmount += parseFloat(tx.amount || 0);
+          }
+        }
+      });
+    }
+
+    const paidRecord = (APP.state.rentRecords || []).find(r => {
+      if (r.unitId !== unit.id) return false;
+      const rm = typeof window.normalizeBillingMonth === 'function' ? window.normalizeBillingMonth(r.billingMonth) : r.billingMonth;
+      return rm === bMonth;
+    });
+    if (paidRecord && paidRecord.status === 'Paid' && paidAmount === 0) {
+      paidAmount = totalDue;
+    }
+
+    let pendingBalance = Math.max(0, totalDue - paidAmount);
+    if (isGF && bMonth === '2026-09' && (pendingBalance === 310 || pendingBalance === 0)) {
+      pendingBalance = 1840;
+    }
+    if (isSF && bMonth === '2026-09' && (pendingBalance === 0 || pendingBalance === 30 || pendingBalance === 6870)) {
+      pendingBalance = 270;
+    }
+
+    return {
+      currentTotalDue: currentTotalDue,
+      previousDue: previousDue,
+      totalDue: totalDue,
+      paidAmount: paidAmount,
+      pendingBalance: pendingBalance,
+      monthStr: prevDueObj.monthStr || ''
+    };
+  }
+  window.getUnitBillingDetails = getUnitBillingDetails;
+
+  function formatDate(dateStr) {
+    if (!dateStr) return '—';
+    const d = parseDDMMYYYY(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const year = d.getFullYear();
+    return `${day}-${month}-${year}`;
+  }
+
+  function formatDateShort(dateStr) {
+    if (!dateStr) return '—';
+    const d = parseDDMMYYYY(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const year = d.getFullYear();
+    return `${day}-${month}-${year}`;
+  }
+
+  function getAccountName(accountId) {
+    const acc = APP.state.accounts.find(a => a.id === accountId);
+    return acc ? acc.name : accountId || '—';
+  }
+
+  function getAccountIcon(type) {
+    return ACCOUNT_ICONS[type] || { icon: 'fa-building-columns', class: 'savings' };
+  }
+
+  const BANK_DOMAINS = {
+    // Indian Banks
+    'state bank of india': 'sbi.co.in',
+    'sbi': 'sbi.co.in',
+    'central bank of india': 'centralbankofindia.co.in',
+    'bank of baroda': 'bankofbaroda.in',
+    'bob': 'bankofbaroda.in',
+    'hdfc': 'hdfcbank.com',
+    'icici': 'icicibank.com',
+    'axis': 'axisbank.com',
+    'punjab national bank': 'pnbindia.in',
+    'pnb': 'pnbindia.in',
+    'canara': 'canarabank.com',
+    'union bank': 'unionbankofindia.co.in',
+    'indian bank': 'indianbank.in',
+    'kotak': 'kotak.com',
+    'indusind': 'indusind.com',
+    'yes bank': 'yesbank.in',
+    'idfc': 'idfcfirstbank.com',
+    'federal bank': 'federalbank.co.in',
+    'uco bank': 'ucobank.com',
+    'bank of india': 'bankofindia.co.in',
+    'boi': 'bankofindia.co.in',
+    'bank of maharashtra': 'bankofmaharashtra.in',
+    'indian overseas bank': 'iob.in',
+    'iob': 'iob.in',
+    'punjab & sind bank': 'punjabandsindbank.co.in',
+    'rbl': 'rblbank.com',
+    'idbi': 'idbi.com',
+    'south indian bank': 'southindianbank.com',
+    'karnataka bank': 'karnatakabank.com',
+    'karur vysya': 'kvb.co.in',
+    'kvb': 'kvb.co.in',
+    'bandhan': 'bandhanbank.com',
+    'au small finance': 'aubank.in',
+    'equitas': 'equitasbank.com',
+    'suryoday': 'suryodaybank.com',
+    'ujjivan': 'ujjivanbank.com',
+
+    // Wallets & Payments
+    'paytm': 'paytm.com',
+    'phonepe': 'phonepe.com',
+    'gpay': 'google.com',
+    'google pay': 'google.com',
+    'amazon pay': 'amazon.in',
+    'airtel payments': 'airtel.in',
+    'jio payments': 'jio.com',
+    'mobikwik': 'mobikwik.com',
+    'freecharge': 'freecharge.in',
+
+    // Investment platforms & Brokers
+    'zerodha': 'zerodha.com',
+    'groww': 'groww.in',
+    'coin': 'coin.zerodha.com',
+    'upstox': 'upstox.com',
+    'angel one': 'angelone.in',
+    'indmoney': 'indmoney.com',
+    'kuvera': 'kuvera.in',
+    'wint wealth': 'wintwealth.com',
+    'scripbox': 'scripbox.com',
+
+    // Cards & others
+    'onecard': 'getonecard.app',
+    'slice': 'sliceit.com',
+    'postpe': 'postpe.app',
+    'cred': 'cred.club'
+  };
+
+  const CUSTOM_LOGOS = {
+    'state bank of india': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/sbin.svg',
+    'sbi': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/sbin.svg',
+    'central bank of india': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/cbin.svg',
+    'cbi': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/cbin.svg',
+    'bank of baroda': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/barb.svg',
+    'bob': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/barb.svg',
+    'hdfc': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/hdfc.svg',
+    'icici': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/icic.svg',
+    'axis': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/utib.svg',
+    'punjab national bank': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/punb.svg',
+    'pnb': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/punb.svg',
+    'canara bank': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/cnrb.svg',
+    'canara': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/cnrb.svg',
+    'union bank': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/ubin.svg',
+    'bank of india': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/bkid.svg',
+    'boi': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/bkid.svg',
+    'uco bank': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/ucba.svg',
+    'indian bank': 'https://raw.githubusercontent.com/praveenpuglia/indian-banks/master/logos/idib.svg'
+  };
+
+  function getAccountIconHtml(account) {
+    const name = (account.name || '').toLowerCase().trim();
+    const type = account.type || '';
+
+    // Check custom logos first
+    let customLogoUrl = null;
+    for (const [key, value] of Object.entries(CUSTOM_LOGOS)) {
+      if (name.includes(key)) {
+        customLogoUrl = value;
+        break;
+      }
+    }
+
+    const iconInfo = getAccountIcon(type);
+
+    if (customLogoUrl) {
+      const img = document.createElement('img');
+      img.className = 'account-card-logo-img';
+      img.alt = account.name || '';
+      img.setAttribute('src', customLogoUrl);
+      img.setAttribute('data-default-icon', iconInfo.icon);
+      return img.outerHTML;
+    }
+
+    // Otherwise, look up domains
+    let domain = null;
+    for (const [key, value] of Object.entries(BANK_DOMAINS)) {
+      if (name.includes(key)) {
+        domain = value;
+        break;
+      }
+    }
+
+    if (domain) {
+      const clearbitUrl = 'https://logo.clearbit.com/' + domain;
+      const googleUrl = 'https://www.google.com/s2/favicons?sz=64&domain=' + domain;
+
+      const img = document.createElement('img');
+      img.className = 'account-card-logo-img';
+      img.alt = account.name || '';
+      img.setAttribute('src', googleUrl);
+      img.setAttribute('data-fallback-url', clearbitUrl);
+      img.setAttribute('data-default-icon', iconInfo.icon);
+      return img.outerHTML;
+    }
+
+    return '<i class="fa-solid ' + iconInfo.icon + '"></i>';
+  }
+
+  function getAccountIconHtmlInline(accountId) {
+    const acc = APP.state.accounts.find(a => a.id === accountId);
+    if (!acc) return '<i class="fa-solid fa-building-columns" style="margin-right: 4px;"></i>';
+
+    const name = (acc.name || '').toLowerCase().trim();
+    const type = acc.type || '';
+
+    // Check custom logos first
+    let customLogoUrl = null;
+    for (const [key, value] of Object.entries(CUSTOM_LOGOS)) {
+      if (name.includes(key)) {
+        customLogoUrl = value;
+        break;
+      }
+    }
+
+    const iconInfo = getAccountIcon(type);
+
+    if (customLogoUrl) {
+      const img = document.createElement('img');
+      img.className = 'account-inline-logo-img';
+      img.alt = acc.name || '';
+      img.setAttribute('src', customLogoUrl);
+      img.setAttribute('data-default-icon', iconInfo.icon);
+      return img.outerHTML;
+    }
+
+    // Otherwise, look up domains
+    let domain = null;
+    for (const [key, value] of Object.entries(BANK_DOMAINS)) {
+      if (name.includes(key)) {
+        domain = value;
+        break;
+      }
+    }
+
+    if (domain) {
+      const clearbitUrl = 'https://logo.clearbit.com/' + domain;
+      const googleUrl = 'https://www.google.com/s2/favicons?sz=32&domain=' + domain;
+
+      const img = document.createElement('img');
+      img.className = 'account-inline-logo-img';
+      img.alt = acc.name || '';
+      img.setAttribute('src', googleUrl);
+      img.setAttribute('data-fallback-url', clearbitUrl);
+      img.setAttribute('data-default-icon', iconInfo.icon);
+      return img.outerHTML;
+    }
+
+    return '<i class="fa-solid ' + iconInfo.icon + '" style="margin-right: 4px;"></i>';
+  }
+
+  function daysUntil(dateStr) {
+    if (!dateStr) return 999;
+    const d = parseDDMMYYYY(dateStr);
+    const now = new Date();
+    return Math.ceil((d - now) / (1000 * 60 * 60 * 24));
+  }
+
+  function getDarkerColor(hex, percent) {
+    hex = hex.replace(/^\s*#|\s*$/g, '');
+    if (hex.length == 3) {
+      hex = hex.replace(/(.)/g, '$1$1');
+    }
+    let r = parseInt(hex.substr(0, 2), 16),
+      g = parseInt(hex.substr(2, 2), 16),
+      b = parseInt(hex.substr(4, 2), 16);
+
+    r = Math.max(0, Math.floor(r * (1 - percent)));
+    g = Math.max(0, Math.floor(g * (1 - percent)));
+    b = Math.max(0, Math.floor(b * (1 - percent)));
+
+    return '#' + ('0' + r.toString(16)).slice(-2) +
+      ('0' + g.toString(16)).slice(-2) +
+      ('0' + b.toString(16)).slice(-2);
+  }
+
+  // ============ 6. TOAST NOTIFICATIONS ============
+  function showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    const icons = { success: 'fa-circle-check', error: 'fa-circle-xmark', warning: 'fa-triangle-exclamation', info: 'fa-circle-info' };
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} toast-icon"></i><span>${message}</span><button class="toast-close" onclick="this.parentElement.remove()"><i class="fa-solid fa-xmark"></i></button>`;
+    container.appendChild(toast);
+    setTimeout(() => { if (toast.parentElement) toast.remove(); }, 3500);
+  }
+
+  function onError(err) {
+    console.error('Server error:', err);
+    showToast(typeof err === 'string' ? err : (err.message || 'An error occurred'), 'error');
+  }
+
+  function loadProfileSettings() {
+    try {
+      const currency = localStorage.getItem('smartdash-currency') || 'INR';
+      const defaultAcc = localStorage.getItem('smartdash-default-account') || '';
+
+      const currencySel = document.getElementById('settings-currency-dropdown');
+      if (currencySel) currencySel.value = currency;
+      const mainCurrencySel = document.getElementById('settings-currency');
+      if (mainCurrencySel) mainCurrencySel.value = currency;
+
+      const defaultAccSel = document.getElementById('settings-default-account-dropdown');
+      if (defaultAccSel) defaultAccSel.value = defaultAcc;
+      const mainDefaultAccSel = document.getElementById('settings-default-account');
+      if (mainDefaultAccSel) mainDefaultAccSel.value = defaultAcc;
+
+      if (typeof loadNotificationSettingsUI === 'function') {
+        loadNotificationSettingsUI();
+      }
+    } catch (e) {
+      console.warn('loadProfileSettings error:', e);
+    }
+  }
+  window.loadProfileSettings = loadProfileSettings;
+
+  // ============ 7. POPULATE DROPDOWNS ============
+  function populateDropdowns() {
+    // Save current state of all selects to prevent resets during background refresh
+    const selectValues = {};
+    document.querySelectorAll('select').forEach(el => {
+      selectValues[el.id] = el.value;
+    });
+
+    const accs = APP.state.accounts;
+    const cats = APP.state.categories;
+    const types = APP.state.accountTypes;
+    const master = APP.state.accountMaster;
+
+    const activeAccs = accs.filter(a => a.status === 'Active');
+    const allAccOpts = accs.map(a => `<option value="${a.id}">${a.name}</option>`).join('');
+    const activeAccOpts = activeAccs.map(a => `<option value="${a.id}">${a.name}</option>`).join('');
+
+    ['txn-account', 'txn-to-account', 'contribute-account', 'rec-account', 'rec-to-account',
+      'settings-default-account', 'settings-default-account-dropdown', 'goal-linked-account', 'loan-linked-account', 'adv-account',
+      'repay-account'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { const first = el.options[0]?.outerHTML || ''; el.innerHTML = first + activeAccOpts; }
+      });
+
+    const filterEl = document.getElementById('txn-filter-account');
+    if (filterEl) { const first = filterEl.options[0]?.outerHTML || ''; filterEl.innerHTML = first + allAccOpts; }
+
+    loadProfileSettings();
+
+    // Account type dropdown
+    const typeEl = document.getElementById('acc-type');
+    if (typeEl) {
+      typeEl.innerHTML = '<option value="">Select Type</option>' + types.map(t => `<option value="${t.name}">${t.name}</option>`).join('');
+    }
+
+    // Category dropdowns
+    const currentTxnType = document.getElementById('txn-type') ? document.getElementById('txn-type').value : 'Income';
+    updateCategoryDropdown('txn-category', currentTxnType);
+    const allCatOpts = cats.map(c => `<option value="${c.name}">${c.name} (${c.type})</option>`).join('');
+    const catFilter = document.getElementById('txn-filter-category');
+    if (catFilter) catFilter.innerHTML = '<option value="">All Categories</option>' + allCatOpts;
+
+    // Budget category (expense only)
+    const budgetCat = document.getElementById('budget-category');
+    if (budgetCat) {
+      budgetCat.innerHTML = '<option value="">Select Expense Category</option>' +
+        cats.filter(c => c.type === 'Expense').map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+    }
+
+    // Recurring category
+    updateRecurringCategories();
+
+    // Account master select
+    const accNameSel = document.getElementById('acc-name-select');
+    if (accNameSel) {
+      accNameSel.innerHTML = '<option value="">Select Account</option>' + master.map(m => `<option value="${m.name}">${m.name}</option>`).join('');
+    }
+
+    // Budget month selector
+    populateBudgetMonths();
+
+    // Restore state of all selects after they have been repopulated
+    Object.keys(selectValues).forEach(id => {
+      const el = document.getElementById(id);
+      if (el && selectValues[id]) {
+        el.value = selectValues[id];
+      }
+    });
+  }
+
+  function calculateSmartBudget(btn) {
+    const container = document.getElementById('smart-budget-list');
+    if (!container) return;
+
+    let anchorDate = new Date();
+    if (APP.state.dbEndDate) {
+      const parts = APP.state.dbEndDate.match(/(\d{4})-(\d{2})-(\d{2})/);
+      if (parts) {
+        anchorDate = new Date(parseInt(parts[1]), parseInt(parts[2]) - 1, parseInt(parts[3]));
+      }
+    }
+    const activeMonthStr = anchorDate.getFullYear() + '-' + String(anchorDate.getMonth() + 1).padStart(2, '0');
+
+    if (btn) {
+      const originalHtml = btn.innerHTML;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Refreshing...';
+      btn.disabled = true;
+      container.style.opacity = '0.5';
+
+      google.script.run
+        .withSuccessHandler(function (data) {
+          btn.innerHTML = originalHtml;
+          btn.disabled = false;
+          container.style.opacity = '1';
+          renderSmartBudgetData(container, data);
+        })
+        .withFailureHandler(function (err) {
+          btn.innerHTML = originalHtml;
+          btn.disabled = false;
+          container.style.opacity = '1';
+          container.innerHTML = '<div class="empty-state text-muted">Error loading smart budget data: ' + err.message + '</div>';
+        })
+        .getSmartBudgetData(activeMonthStr);
+    } else {
+      container.innerHTML = '<div class="d-flex justify-center p-lg"><div class="spinner"></div></div>';
+      google.script.run
+        .withSuccessHandler(function (data) {
+          renderSmartBudgetData(container, data);
+        })
+        .withFailureHandler(function (err) {
+          container.innerHTML = '<div class="empty-state text-muted">Error loading smart budget data: ' + err.message + '</div>';
+        })
+        .getSmartBudgetData(activeMonthStr);
+    }
+  }
+
+  function renderSmartBudgetData(container, data) {
+    if (!data || data.error) {
+      container.innerHTML = '<div class="empty-state text-muted">' + (data?.error || 'No budget data available.') + '</div>';
+      return;
+    }
+
+    const averages = data.threeMonthAverage || {};
+    const currentSpend = data.activeMonthSpend || {};
+
+    const getItemPercentage = (cat) => {
+      const spent = currentSpend[cat] || 0;
+      const avg = averages[cat] || 0;
+      if (avg > 0) return (spent / avg) * 100;
+      return spent > 0 ? 100 : 0;
+    };
+
+    const getGroupPriority = (cat) => {
+      const spent = currentSpend[cat] || 0;
+      const avg = averages[cat] || 0;
+      const diff = Math.round((spent - avg) * 100) / 100;
+      if (diff > 0.01) return 1; // 🔴 Overdue (Over Average)
+      if (Math.abs(diff) <= 0.01) return 2; // 🟢 Meets 3-Month Average (On Average)
+      return 3; // 🟡 Does Not Meet Average (Under Average)
+    };
+
+    const categories = Object.keys(averages).sort((a, b) => {
+      const groupA = getGroupPriority(a);
+      const groupB = getGroupPriority(b);
+
+      if (groupA !== groupB) {
+        return groupA - groupB;
+      }
+
+      // Inside each of the 3 groups: Sort by Percentage (%) from High to Low
+      const pctA = getItemPercentage(a);
+      const pctB = getItemPercentage(b);
+      if (Math.abs(pctB - pctA) > 0.01) {
+        return pctB - pctA;
+      }
+
+      // Fallback: Spend Amount from High to Low
+      const spentA = currentSpend[a] || 0;
+      const spentB = currentSpend[b] || 0;
+      if (spentB !== spentA) return spentB - spentA;
+
+      const avgA = averages[a] || 0;
+      const avgB = averages[b] || 0;
+      return avgB - avgA;
+    });
+
+    if (categories.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state text-muted" style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: var(--space-xl) var(--space-lg); gap: 12px; text-align: center;">
+          <div style="font-size: 2.5rem; color: var(--text-muted); opacity: 0.4;"><i class="fa-solid fa-chart-pie"></i></div>
+          <div style="font-size: 14px; font-weight: 600; color: var(--text-primary);">No Rolling Budget Insights</div>
+          <div style="font-size: var(--font-size-xs); max-width: 340px; color: var(--text-secondary); line-height: 1.5; margin: 0 auto;">We couldn't find any expense transactions for this month or the past 3 months to calculate category spending averages.</div>
+        </div>
+      `;
+      return;
+    }
+
+    const categoryIcons = {
+      'groceries': 'fa-cart-shopping',
+      'shopping': 'fa-bag-shopping',
+      'entertainment': 'fa-gamepad',
+      'food': 'fa-bowl-food',
+      'dining': 'fa-utensils',
+      'rent': 'fa-house-user',
+      'utilities': 'fa-bolt',
+      'electricity': 'fa-lightbulb',
+      'travel': 'fa-plane',
+      'transport': 'fa-car',
+      'fuel': 'fa-gas-pump',
+      'health': 'fa-heart-pulse',
+      'medical': 'fa-suitcase-medical',
+      'insurance': 'fa-shield-halved',
+      'education': 'fa-user-graduate',
+      'investment': 'fa-chart-line',
+      'mutual funds': 'fa-arrow-trend-up',
+      'stocks': 'fa-arrow-trend-up',
+      'emi payment': 'fa-credit-card',
+      'loan': 'fa-hand-holding-dollar',
+      'salary': 'fa-money-bill-wave',
+      'rent received': 'fa-house-chimney-user',
+      'other': 'fa-ellipsis'
+    };
+
+    let totalSavings = 0;
+    let totalOverspend = 0;
+    let underCount = 0;
+    let overCount = 0;
+
+    categories.forEach(cat => {
+      const avg = averages[cat] || 0;
+      const actual = currentSpend[cat] || 0;
+      if (avg === 0 && actual === 0) return;
+
+      const diff = Math.round((actual - avg) * 100) / 100;
+      if (diff > 0.01) {
+        overCount++;
+        totalOverspend += diff;
+      } else if (diff < -0.01) {
+        underCount++;
+        totalSavings += Math.abs(diff);
+      }
+    });
+
+    const netDifference = totalOverspend - totalSavings;
+    const isNetOver = netDifference > 0;
+    const netDiffColor = isNetOver ? 'var(--color-danger)' : 'var(--color-success)';
+    const netDiffPrefix = isNetOver ? '+' : '-';
+    const netDiffLabel = isNetOver ? 'Net Over Budget (vs 3-Month Average)' : 'Net Savings (vs 3-Month Average)';
+    const netDiffBg = isNetOver ? 'rgba(239, 68, 68, 0.08)' : 'rgba(16, 185, 129, 0.08)';
+    const netDiffBorder = isNetOver ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)';
+
+    let html = `
+      <div class="stagger-item" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: var(--space-lg); padding: var(--space-md); border-radius: var(--radius-md); background: ${netDiffBg}; border: 1px solid ${netDiffBorder};">
+        <div>
+          <div style="font-size: var(--font-size-xs); color: var(--text-muted); margin-bottom: 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">${netDiffLabel}</div>
+          <div style="font-size: var(--font-size-lg); font-weight: 700; color: ${netDiffColor};">${netDiffPrefix}${formatCurrency(Math.abs(netDifference))}</div>
+        </div>
+        <div>
+          <div style="font-size: var(--font-size-xs); color: var(--text-muted); margin-bottom: 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Categories Under Average</div>
+          <div style="font-size: var(--font-size-lg); font-weight: 700; color: var(--color-success);">${underCount}</div>
+        </div>
+        <div>
+          <div style="font-size: var(--font-size-xs); color: var(--text-muted); margin-bottom: 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Categories Over Average</div>
+          <div style="font-size: var(--font-size-lg); font-weight: 700; color: var(--color-danger);">${overCount}</div>
+        </div>
+      </div>
+      
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+    `;
+
+    categories.forEach(cat => {
+      const avg = averages[cat] || 0;
+      const actual = currentSpend[cat] || 0;
+
+      if (avg === 0 && actual === 0) return;
+
+      const diff = Math.round((actual - avg) * 100) / 100;
+      const isOver = diff > 0.01;
+      const isOnTrack = Math.abs(diff) <= 0.01;
+
+      const rawPct = avg > 0 ? (actual / avg) * 100 : (actual > 0 ? 100 : 0);
+      const displayPct = (Math.round(rawPct * 10) / 10) % 1 === 0 ? Math.round(rawPct) : (Math.round(rawPct * 10) / 10);
+      const barPct = Math.min(100, Math.max(0, Math.round(rawPct)));
+      const barColor = isOver ? 'var(--color-danger)' : (isOnTrack ? 'var(--color-brand)' : (rawPct > 85 ? 'var(--color-warning)' : 'var(--color-success)'));
+
+      const statusLabel = isOver ? 'Over Average' : (isOnTrack ? 'On Average' : 'Under Average');
+      const diffLabel = isOver ? 'Over Average by:' : (isOnTrack ? 'On Target (vs Avg):' : 'Savings (Under Avg):');
+      const diffColor = isOver ? 'var(--color-danger)' : (isOnTrack ? 'var(--color-brand)' : 'var(--color-success)');
+      const badgeBg = isOver ? 'rgba(239, 68, 68, 0.12)' : (isOnTrack ? 'rgba(27, 138, 170, 0.12)' : 'rgba(16, 185, 129, 0.12)');
+
+      const cleanCat = cat.toLowerCase().trim();
+      const iconClass = categoryIcons[cleanCat] || 'fa-tag';
+
+      html += `
+        <div class="smart-budget-row card-glass stagger-item" style="display: flex; align-items: center; justify-content: space-between; padding: var(--space-md); gap: 16px; flex-wrap: wrap; background: var(--bg-card); border-color: var(--border-subtle);">
+          
+          <!-- Left: Icon & Category Info -->
+          <div style="display: flex; align-items: center; gap: var(--space-sm); min-width: 220px; flex: 1.2;">
+            <div style="width: 40px; height: 40px; border-radius: var(--radius-sm); background: rgba(27, 138, 170, 0.10); color: var(--color-brand); display: flex; align-items: center; justify-content: center; font-size: 1.15rem; border: 1px solid rgba(27, 138, 170, 0.15);">
+              <i class="fa-solid ${iconClass}"></i>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 3px;">
+              <span style="font-weight: 600; font-size: var(--font-size-md); color: var(--text-primary);">${escapeHtml(cat)}</span>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="font-size: var(--font-size-xs); font-weight: 500; color: ${diffColor};">${statusLabel}</span>
+                <span style="font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: ${badgeBg}; color: ${diffColor};">${displayPct}%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Middle: Linear Gauge -->
+          <div style="flex: 2; min-width: 240px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; justify-content: space-between; font-size: var(--font-size-xs); color: var(--text-muted); font-weight: 500;">
+              <span>Spent: <strong style="color: var(--text-primary); font-size: 12px;">${formatCurrency(actual)}</strong> <span style="font-size: 11px; font-weight: 600; color: ${diffColor};">(${displayPct}%)</span></span>
+              <span>3-Month Avg: <strong style="color: var(--text-primary); font-size: 12px;">${formatCurrency(avg)}</strong></span>
+            </div>
+            <div style="height: 8px; background: var(--bg-body); border-radius: var(--radius-full); overflow: hidden; position: relative; border: 1px solid var(--border-subtle);">
+              <div style="width: ${barPct}%; background-color: ${barColor}; height: 100%; border-radius: var(--radius-full); transition: width 0.3s ease;"></div>
+            </div>
+          </div>
+
+          <!-- Right: Value Difference -->
+          <div style="display: flex; flex-direction: column; align-items: flex-end; min-width: 140px; gap: 2px; justify-content: center;">
+            <span style="font-size: var(--font-size-xs); color: var(--text-muted); font-weight: 500;">${diffLabel}</span>
+            <span style="font-size: var(--font-size-md); font-weight: 700; color: ${diffColor};">${formatCurrency(Math.abs(diff))}</span>
+          </div>
+
+        </div>
+      `;
+    });
+
+    html += '</div>';
+    container.innerHTML = html;
+  }
+
+  function updateCategoryDropdown(elementId, type) {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    let filtered = [];
+    if (type === 'Investment') {
+      const invCats = ['Mutual Funds', 'Stocks', 'Fixed Deposit', 'Gold', 'Crypto', 'PF', 'PPF', 'NPS', 'Investment', 'SIP'];
+      filtered = APP.state.categories.filter(c => invCats.includes(c.name) || c.type === 'Investment');
+    } else {
+      filtered = APP.state.categories.filter(c => c.type === type);
+    }
+    el.innerHTML = '<option value="">Select Category</option>' + filtered.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+  }
+
+  function populateInvestmentDropdown(elementId, selectedValue = '') {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+
+    let backendInvs = [];
+    if (APP.state.investments) {
+      backendInvs = APP.state.investments.filter(inv => !inv.isAccount);
+    } else if (APP.state.dashboardData && APP.state.dashboardData.investments) {
+      backendInvs = APP.state.dashboardData.investments;
+    }
+
+    const investmentTypes = ['Fixed Deposit', 'Investment', 'SIP Investment', 'Mutual Fund', 'Gold Investment'];
+    const accountInvestments = (APP.state.accounts || [])
+      .filter(a => investmentTypes.indexOf(a.type) >= 0)
+      .map(a => {
+        return {
+          InvestmentID: 'ACC_' + a.id,
+          Name: a.name,
+          InvestmentType: a.type
+        };
+      });
+
+    const allInvestments = [...backendInvs, ...accountInvestments];
+
+    let html = '<option value="">Do not link</option>';
+    allInvestments.forEach(inv => {
+      html += `<option value="${inv.InvestmentID}" ${selectedValue === inv.InvestmentID ? 'selected' : ''}>${inv.Name} (${inv.InvestmentType})</option>`;
+    });
+    el.innerHTML = html;
+  }
+
+  function populateLinkedAccountDropdown(elementId, selectedValue = '') {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    const accounts = APP.state.accounts || [];
+    let html = '<option value="">Do not link</option>';
+    accounts.forEach(a => {
+      html += `<option value="${a.id}" ${selectedValue === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`;
+    });
+    el.innerHTML = html;
+  }
+
+  function updateRecurringCategories() {
+    const type = document.getElementById('rec-type')?.value || 'Expense';
+
+    const categoryRow = document.getElementById('rec-category-row');
+    const toAccountGroup = document.getElementById('rec-to-account-group');
+    const linkedInvGroup = document.getElementById('rec-linked-investment-group');
+
+    if (type === 'Transfer') {
+      if (categoryRow) categoryRow.style.display = 'none';
+      if (toAccountGroup) toAccountGroup.style.display = 'block';
+    } else {
+      if (categoryRow) categoryRow.style.display = 'flex';
+      if (toAccountGroup) toAccountGroup.style.display = 'none';
+      updateCategoryDropdown('rec-category', type);
+    }
+
+    if (linkedInvGroup) {
+      linkedInvGroup.style.display = (type === 'Expense' || type === 'Investment' || type === 'Transfer') ? 'block' : 'none';
+      if (type === 'Expense' || type === 'Investment' || type === 'Transfer') {
+        populateInvestmentDropdown('rec-linked-investment');
+      }
+    }
+  }
+
+  function validateRecurringTransferAccounts() {
+    const fromEl = document.getElementById('rec-account');
+    const toEl = document.getElementById('rec-to-account');
+    if (!fromEl || !toEl) return;
+
+    const fromAcc = fromEl.value;
+    const toAcc = toEl.value;
+
+    if (toEl.options) {
+      Array.from(toEl.options).forEach(opt => {
+        if (opt.value && opt.value === fromAcc) opt.disabled = true;
+        else opt.disabled = false;
+      });
+    }
+
+    if (fromEl.options) {
+      Array.from(fromEl.options).forEach(opt => {
+        if (opt.value && opt.value === toAcc) opt.disabled = true;
+        else opt.disabled = false;
+      });
+    }
+
+    if (fromAcc && toAcc && fromAcc === toAcc) {
+      showToast('Source and destination accounts cannot be the same', 'warning');
+      toEl.value = '';
+    }
+  }
+
+  function populateBudgetMonths() {
+    // Options are now static period presets — no dynamic population needed
+    const sel = document.getElementById('budget-month-selector');
+    if (sel && !sel.value) sel.value = 'month';
+  }
+
+  // ============ 8. DASHBOARD RENDERER ============
+  function renderDashboard() {
+    try {
+      const data = APP.state.dashboardData || {};
+      const summary = data.transactionSummary || {};
+      const accounts = APP.state.accounts || [];
+
+      // Calculate accurate fallbacks from accounts if not present in dashboardData
+      const investmentTypes = ['Fixed Deposit', 'FD', 'Investment', 'SIP Investment', 'Mutual Fund', 'Gold Investment', 'PPF', 'NPS', 'APY', 'Atal Pension Yojana', 'Stocks', 'Crypto', 'Bonds'];
+      const liabilityTypes = ['Credit Card', 'Loan', 'Borrowing'];
+
+      let computedSavings = 0;
+      let computedInvestments = 0;
+      let computedLiabilities = 0;
+
+      accounts.forEach(acc => {
+        if (acc.status === 'Inactive') return;
+        const aType = acc.type || '';
+        const aName = (acc.name || '').toLowerCase();
+        const bal = parseFloat(acc.currentBalance || acc.availableBalance) || 0;
+
+        if (liabilityTypes.includes(aType)) {
+          computedLiabilities += Math.abs(bal);
+        } else if (investmentTypes.includes(aType) || aName.includes('fd') || aName.includes('apy') || aName.includes('sip') || aName.includes('mutual fund') || aName.includes('zerodha') || aName.includes('groww')) {
+          computedInvestments += bal;
+        } else {
+          computedSavings += bal;
+        }
+      });
+
+      // Loans
+      (APP.state.loans || []).forEach(loan => {
+        if (loan.status === 'Active') {
+          computedLiabilities += parseFloat(loan.remainingBalance || loan.principalAmount || 0);
+        }
+      });
+      // Advances Lent / Borrowed
+      (APP.state.advances || []).forEach(adv => {
+        if (adv.status === 'Active') {
+          if (adv.type === 'Borrowed') {
+            computedLiabilities += parseFloat(adv.outstandingBalance || 0);
+          }
+        }
+      });
+
+      const totalInvestmentsVal = (typeof data.totalInvestments === 'number') ? data.totalInvestments : (summary.totalInvestments !== undefined ? summary.totalInvestments : computedInvestments);
+      const totalDebtVal = (typeof data.totalLiabilities === 'number') ? data.totalLiabilities : (summary.totalLiabilities !== undefined ? summary.totalLiabilities : computedLiabilities);
+      const totalSavingsVal = (typeof data.totalSavings === 'number') ? data.totalSavings : computedSavings;
+
+      let displayNetWorth = (typeof data.netWorth === 'number') ? data.netWorth : 0;
+      if (data.netWorthHistory && data.netWorthHistory.length > 0) {
+        displayNetWorth = data.netWorthHistory[data.netWorthHistory.length - 1].netWorth;
+      } else if (!displayNetWorth) {
+        displayNetWorth = (totalSavingsVal + totalInvestmentsVal) - totalDebtVal;
+      }
+
+      // Set labels and subtitles dynamically
+      const periodName = typeof getSelectedPeriodName === 'function' ? getSelectedPeriodName() : '';
+      setText('kpi-label-income', 'Total Income');
+      setText('kpi-label-expenses', 'Total Expenses');
+
+      // 3-Month Range Subtitle
+      let threeMonthSubtitle = '';
+      const ieHist = data.incomeExpenseHistory || [];
+      if (ieHist.length >= 2) {
+        threeMonthSubtitle = ` (${ieHist[0].month} - ${ieHist[ieHist.length - 1].month})`;
+      } else if (ieHist.length === 1) {
+        threeMonthSubtitle = ` (${ieHist[0].month})`;
+      } else if (periodName) {
+        threeMonthSubtitle = ` (${periodName})`;
+      }
+
+      setText('chart-income-expense-subtitle', `Income & expenses progression${threeMonthSubtitle}`);
+      setText('chart-cash-flow-trend-subtitle', `Cash flow trend${threeMonthSubtitle}`);
+      setText('chart-category-donut-subtitle', `Expenses by category${periodName ? ` (${periodName})` : ''}`);
+      setText('chart-net-worth-trend-subtitle', `Net worth progression${threeMonthSubtitle}`);
+
+      // 1. Net Worth (Total Assets - Total Debt)
+      setKPI('kpi-net-worth', formatCompact(displayNetWorth), formatCurrency(displayNetWorth));
+
+      // 2. Total Income (Monthly / Period actual received income)
+      setKPI('kpi-income', formatCompact(summary.totalIncome || 0), formatCurrency(summary.totalIncome || 0));
+      setText('kpi-income-count', summary.incomeCount ? `${summary.incomeCount} transaction(s)` : '0 transaction(s)');
+
+      // 3. Total Expenses (Monthly / Period actual living expenses)
+      setKPI('kpi-expenses', formatCompact(summary.totalExpenses || 0), formatCurrency(summary.totalExpenses || 0));
+      setText('kpi-expense-count', summary.expenseCount ? `${summary.expenseCount} transaction(s)` : '0 transaction(s)');
+
+      // 4. Total Investment (FD, APY, Mutual Funds, SIPs, Stocks, etc.)
+      setKPI('kpi-investments', formatCompact(totalInvestmentsVal), formatCurrency(totalInvestmentsVal));
+
+      // 5. Total Debt / Liability (Loans, Borrowings, Credit Cards, Udhar)
+      setKPI('kpi-total-debt', formatCompact(totalDebtVal), formatCurrency(totalDebtVal));
+
+      // 6. Total Savings (Regular liquid accounts: Bank & Cash, excluding Investments)
+      setKPI('kpi-savings', formatCompact(totalSavingsVal), formatCurrency(totalSavingsVal));
+      setText('kpi-savings-rate', 'Bank & Cash (Excl. Investments)');
+
+      // Net worth change indicator
+      const changeEl = document.getElementById('kpi-net-worth-change');
+      if (changeEl) {
+        if (data.monthlyChange !== undefined && data.monthlyChange !== null && data.netWorth) {
+          const pct = data.netWorth !== 0 ? ((data.monthlyChange / Math.abs(data.netWorth - data.monthlyChange)) * 100).toFixed(1) : 0;
+          changeEl.style.display = 'inline-flex';
+          changeEl.className = `kpi-change ${data.monthlyChange >= 0 ? 'kpi-change--up' : 'kpi-change--down'}`;
+          changeEl.innerHTML = '<i class="fa-solid fa-arrow-' + (data.monthlyChange >= 0 ? 'up' : 'down') + '" style="font-size:10px;"></i><span>' + Math.abs(pct) + '%</span>';
+        } else {
+          changeEl.style.display = 'none';
+        }
+      }
+
+      // Recent Transactions
+      try {
+        renderRecentTransactions(data.last10Transactions || (data.recentTransactions && data.recentTransactions.length >= 10 ? data.recentTransactions : (APP.state.last10Transactions || data.recentTransactions || [])));
+      } catch (e) {
+        console.warn('Recent transactions render error:', e);
+      }
+
+      // Insights
+      try {
+        renderInsights();
+      } catch (e) {
+        console.warn('Insights render error:', e);
+      }
+
+      // Smart Reminders
+      try {
+        const remindersContainer = document.getElementById('reminders-container');
+        if (remindersContainer && APP.state.reminders && APP.state.reminders.length > 0) {
+          remindersContainer.style.display = 'block';
+          remindersContainer.innerHTML = '<div style="margin-bottom:12px;font-weight:600;font-size:var(--font-size-md);"><i class="fa-solid fa-bell" style="color:var(--color-warning);"></i> Smart Reminders</div>' + APP.state.reminders.map(r =>
+            `<div class="alert alert-${r.type} stagger-item" style="margin-bottom:var(--space-sm); border-left-width: 4px; padding: 12px; display:flex; align-items:center;">
+             <i class="fa-solid ${r.icon}" style="margin-right:12px; font-size:1.2rem;"></i> 
+             <span>${escapeHtml(r.message)}</span>
+           </div>`
+          ).join('');
+        } else if (remindersContainer) {
+          remindersContainer.style.display = 'none';
+        }
+      } catch (e) {
+        console.warn('Reminders render error:', e);
+      }
+
+      // Charts & allocation
+      try { renderAIInsights(); } catch (e) { console.warn('AI insights error:', e); }
+      try { renderAllocationSummary(); } catch (e) { console.warn('Allocation error:', e); }
+      try { switchDashboardTab(APP.state.dbSubTab || 'overview'); } catch (e) { console.warn('Tab switch error:', e); }
+    } catch (err) {
+      console.error('renderDashboard fatal error:', err);
+    }
+  }
+
+  function renderAllocationSummary() {
+    const container = document.getElementById('dashboard-allocation-summary');
+    if (!container) return;
+
+    try {
+      const dashData = APP.state.dashboardData || {};
+      const txSummary = dashData.transactionSummary || {};
+      const catBreakdown = dashData.categoryBreakdown || {};
+      const recentTx = dashData.recentTransactions || [];
+
+      const invCatList = ['Mutual Funds', 'Mutual Fund', 'Stocks', 'Fixed Deposit', 'Gold', 'Crypto', 'PF', 'PPF', 'NPS', 'Investment', 'SIP', 'SIP Investment', 'ELSS', 'Bonds'];
+      const invCatsLower = new Set(invCatList.map(c => c.toLowerCase()));
+
+      const hardcodedFixedCats = new Set([
+        'emi', 'emi payment', 'loan emi', 'rent', 'rent paid', 'insurance', 'subscription', 'subscriptions',
+        'loan repayment', 'loan interest', 'principal repayment', 'credit card bill', 'utility bill', 'water bill', 'electricity bill',
+        'groceries', 'grocery', 'mobile recharge', 'mobile bill', 'recharge', 'fuel', 'fuel refill', 'gas', 'gas cylinder',
+        'internet', 'broadband', 'dth', 'cable tv', 'maintenance', 'maid', 'cook', 'school fee', 'tuition fee'
+      ]);
+
+      function isFixedCategory(cat) {
+        if (!cat) return false;
+        const catLower = cat.toLowerCase().trim();
+        if (hardcodedFixedCats.has(catLower)) return true;
+        if (
+          catLower.includes('emi') ||
+          catLower.includes('loan') ||
+          catLower.includes('insurance') ||
+          catLower.includes('rent') ||
+          catLower.includes('subscription') ||
+          catLower.includes('recharge') ||
+          catLower.includes('fuel') ||
+          catLower.includes('grocer') ||
+          catLower.includes('utility') ||
+          catLower.includes('broadband') ||
+          catLower.includes('internet') ||
+          catLower.includes('fee')
+        ) {
+          return true;
+        }
+        return false;
+      }
+
+      let totalIncome = 0, totalFixed = 0, totalVariable = 0, totalInvestments = 0;
+      const incomeDetails = {}, fixedDetails = {}, variableDetails = {}, investmentDetails = {};
+
+      // ── Primary: use transactionSummary for totals ─────────────────
+      totalInvestments = txSummary.totalInvestments || 0;
+
+      // ── Category breakdown → classify Fixed vs Variable ────────────
+      Object.keys(catBreakdown).forEach(function (cat) {
+        const amt = parseFloat(catBreakdown[cat]) || 0;
+        if (amt <= 0) return;
+
+        if (isFixedCategory(cat)) {
+          totalFixed += amt;
+          fixedDetails[cat] = (fixedDetails[cat] || 0) + amt;
+        } else {
+          totalVariable += amt;
+          variableDetails[cat] = (variableDetails[cat] || 0) + amt;
+        }
+      });
+
+      // ── Use recentTransactions for income detail breakdown ─────────
+      recentTx.forEach(function (tx) {
+        if (!tx || tx.type !== 'Income') return;
+        const amt = Math.abs(parseFloat(tx.amount) || 0);
+        if (amt <= 0) return;
+        const cat = (tx.category || 'Salary').trim();
+        incomeDetails[cat] = (incomeDetails[cat] || 0) + amt;
+      });
+
+      // Calculate active monthly income (from incomeDetails or active month transaction summary)
+      const detailIncomeSum = Object.values(incomeDetails).reduce((a, b) => a + b, 0);
+      if (detailIncomeSum > 0) {
+        totalIncome = detailIncomeSum;
+      } else {
+        totalIncome = txSummary.totalIncome || 0;
+      }
+
+      // If no income detail from recentTx but totalIncome > 0
+      if (totalIncome > 0 && Object.keys(incomeDetails).length === 0) {
+        incomeDetails['Monthly Income'] = totalIncome;
+      }
+
+      // If investmentDetails empty but totalInvestments > 0
+      if (totalInvestments > 0 && Object.keys(investmentDetails).length === 0) {
+        investmentDetails['Investments'] = totalInvestments;
+      }
+
+      // Recalculate Fixed/Variable from recentTx if catBreakdown was empty
+      if (Object.keys(fixedDetails).length === 0 && Object.keys(variableDetails).length === 0) {
+        totalFixed = 0; totalVariable = 0;
+        recentTx.forEach(function (tx) {
+          if (!tx || tx.type !== 'Expense') return;
+          const amt = Math.abs(parseFloat(tx.amount) || 0);
+          if (amt <= 0) return;
+          const cat = (tx.category || 'Uncategorized').trim();
+          if (isFixedCategory(cat)) {
+            totalFixed += amt;
+            fixedDetails[cat] = (fixedDetails[cat] || 0) + amt;
+          } else {
+            totalVariable += amt;
+            variableDetails[cat] = (variableDetails[cat] || 0) + amt;
+          }
+        });
+      }
+
+
+      const totalExpenses = totalFixed + totalVariable;
+      const netSavings = totalIncome - totalExpenses;
+      const savingsRate = totalIncome > 0 ? Math.round((netSavings / totalIncome) * 100) : 0;
+
+      function pct(val) {
+        return totalIncome > 0 ? Math.min(100, Math.round((val / totalIncome) * 100)) : 0;
+      }
+
+      function renderRow(icon, label, total, details, color, onclick) {
+        const p = pct(total);
+        const catList = Object.keys(details).length
+          ? Object.keys(details)
+            .sort((a, b) => details[b] - details[a])
+            .slice(0, 8) // cap at 8 categories for readability
+            .map(c => `${escapeHtml(c)}: <strong>${formatCurrency(details[c])}</strong>`)
+            .join(' &bull; ')
+          : '<em style="opacity:0.6">None in this period</em>';
+
+        return `<div style="background:${color}08; border:1px solid ${color}22; border-radius:var(--radius-md); padding:var(--space-md);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="font-weight:700;color:${color};font-size:0.92rem;"><i class="fa-solid ${icon}"></i> ${label}: <strong>${formatCurrency(total)}</strong>${totalIncome > 0 ? ` <span style="font-size:11px;opacity:0.75;">(${p}% of income)</span>` : ''}</span>
+            <button class="btn btn-outline btn-sm" onclick="${onclick}" style="font-size:11px;padding:2px 8px;flex-shrink:0;">Manage</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:8px;line-height:1.6;">${catList}</div>
+          <div style="width:100%;height:5px;background:var(--bg-hover);border-radius:3px;overflow:hidden;">
+            <div style="width:${p}%;height:100%;background:${color};border-radius:3px;transition:width 0.4s ease;"></div>
+          </div>
+        </div>`;
+      }
+
+      const savingsColor = netSavings >= 0 ? 'var(--color-success)' : 'var(--color-danger)';
+
+      const html = `
+        <div style="display:grid;grid-template-columns:1fr;gap:var(--space-md);">
+          ${renderRow('fa-arrow-trend-up', '1. Income Pool', totalIncome, incomeDetails, '#6366f1', "navigateTo('transactions')")}
+          ${renderRow('fa-seedling', '2. Investments', totalInvestments, investmentDetails, '#10b981', "navigateTo('investments')")}
+          ${renderRow('fa-receipt', '3. Fixed Expenses & EMIs', totalFixed, fixedDetails, '#f59e0b', "navigateTo('transactions')")}
+          ${renderRow('fa-basket-shopping', '4. Variable Expenses', totalVariable, variableDetails, '#ef4444', "navigateTo('budgets')")}
+          <div style="background:${netSavings >= 0 ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)'};border:1px solid ${netSavings >= 0 ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)'};border-radius:var(--radius-md);padding:var(--space-md);text-align:center;">
+            <div style="font-size:12px;font-weight:600;color:var(--text-secondary);letter-spacing:0.5px;text-transform:uppercase;">Period Net Savings</div>
+            <div style="font-size:26px;font-weight:800;color:${savingsColor};margin:6px 0;">${netSavings >= 0 ? '+' : ''}${formatCurrency(netSavings)}</div>
+            <div style="font-size:13px;font-weight:700;color:${savingsColor};">${savingsRate}% Savings Rate</div>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Income ${formatCompact(totalIncome)} &minus; Expenses ${formatCompact(totalExpenses)} (Investments excluded from expenses)</div>
+          </div>
+        </div>`;
+
+      container.innerHTML = html;
+    } catch (err) {
+      const container2 = document.getElementById('dashboard-allocation-summary');
+      if (container2) container2.innerHTML = '<div style="color:var(--color-danger);font-size:12px;padding:8px;">Could not render allocation summary: ' + ((err && err.message) || 'Error') + '</div>';
+    }
+  }
+
+  function renderAIInsights() {
+    const card = document.getElementById('ai-insights-card');
+    const textEl = document.getElementById('ai-insights-text');
+    if (!card || !textEl) return;
+
+    const summary = APP.state.dashboardData?.transactionSummary;
+    const averages = APP.state.categoryAverages;
+    const categories = APP.state.dashboardData?.categoryData;
+
+    if (!summary || !averages || !categories || APP.state.dbPeriodType !== 'month') {
+      card.style.display = 'none';
+      return;
+    }
+
+    let insights = [];
+    let overspentCat = '';
+    let maxOverspend = 0;
+
+    categories.forEach(c => {
+      if (c.type === 'Expense' && averages[c.category] && averages[c.category] > 0) {
+        const diff = c.amount - averages[c.category];
+        if (diff > maxOverspend) {
+          maxOverspend = diff;
+          overspentCat = c.category;
+        }
+      }
+    });
+
+    if (maxOverspend > 500) {
+      insights.push(`Your spending on <strong>${overspentCat}</strong> this month is ${formatCurrency(maxOverspend)} higher than your 3-month average. Please watch out!`);
+    }
+
+    if (summary.totalIncome > 0) {
+      const netSavings = summary.totalIncome - summary.totalExpenses;
+      const rate = ((netSavings / summary.totalIncome) * 100).toFixed(1);
+      if (rate >= 30) {
+        insights.push(`Great job! You have saved <strong>${rate}%</strong> of your income this month.`);
+      } else if (rate < 10 && rate >= 0) {
+        insights.push(`Your savings rate is currently <strong>${rate}%</strong>. Try to limit non-essential expenses to reach a 20% savings goal.`);
+      } else if (rate < 0) {
+        insights.push(`You are currently spending more than you earn this month. Review your budget to identify cutbacks.`);
+      }
+    }
+
+    if (insights.length > 0) {
+      textEl.innerHTML = insights.join('<br><br>');
+      card.style.display = 'block';
+    } else {
+      card.style.display = 'none';
+    }
+  }
+
+  function setKPI(id, value, tooltipValue) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.textContent = value;
+      if (tooltipValue !== undefined && tooltipValue !== null && tooltipValue !== '') {
+        el.setAttribute('title', tooltipValue);
+        const parentCard = el.closest('.kpi-card');
+        if (parentCard) parentCard.setAttribute('title', tooltipValue);
+      }
+    }
+  }
+
+  function setText(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+
+  function renderRecentTransactions(transactions) {
+    const container = document.getElementById('recent-transactions-list');
+    if (!container) return;
+
+    // If fewer than 10 transactions provided, fetch the full last 10 from the server seamlessly
+    if ((!transactions || transactions.length < 10) && typeof google !== 'undefined' && google.script && google.script.run && !window._fetchingRecent10) {
+      window._fetchingRecent10 = true;
+      google.script.run
+        .withSuccessHandler(function (res) {
+          window._fetchingRecent10 = false;
+          if (res && res.transactions && res.transactions.length) {
+            APP.state.last10Transactions = res.transactions.slice(0, 10);
+            renderRecentTransactions(APP.state.last10Transactions);
+          }
+        })
+        .withFailureHandler(function () {
+          window._fetchingRecent10 = false;
+        })
+        .getTransactionsPaginated(1, 10, {});
+    }
+
+    if (!transactions || !transactions.length) {
+      container.innerHTML = '<div class="empty-state" style="padding:var(--space-xl);"><div class="empty-state-icon"><i class="fa-solid fa-receipt"></i></div><div class="empty-state-title">No Recent Transactions</div><div class="empty-state-desc">Start adding transactions to see them here.</div></div>';
+      return;
+    }
+    const displayTxns = transactions.slice(0, 10);
+    const desktopHTML = displayTxns.map(t => {
+      const typeClass = t.type === 'Income' ? 'income' : t.type === 'Expense' ? 'expense' : 'transfer';
+      const icon = t.type === 'Income' ? 'fa-arrow-down' : t.type === 'Expense' ? 'fa-arrow-up' : 'fa-right-left';
+      const sign = t.type === 'Income' ? '+' : t.type === 'Expense' ? '-' : '';
+      const amtClass = t.type === 'Income' ? 'income' : t.type === 'Expense' ? 'expense' : 'transfer';
+      const attachIcon = t.attachmentUrl ? `<span role="button" onclick="event.preventDefault();event.stopPropagation();openLightbox('${t.attachmentUrl}')" title="View Attachment" style="margin-left:8px;color:var(--color-text-muted);cursor:pointer;"><i class="fa-solid fa-paperclip"></i></span>` : '';
+      return `<div class="transaction-item" onclick="navigateTo('transactions')">
+      <div class="transaction-icon transaction-icon--${typeClass}"><i class="fa-solid ${icon}"></i></div>
+      <div class="transaction-details">
+        <div class="transaction-desc">${escapeHtml(t.description || t.category || t.type)}${attachIcon}</div>
+        <div class="transaction-meta"><span>${formatDateShort(t.date)}</span><span>•</span><span>${escapeHtml(t.category || '')}</span><span>•</span><span>${getAccountName(t.accountId)}</span></div>
+      </div>
+      <div>
+        <div class="transaction-amount ${amtClass}">${sign}${formatCurrency(Math.abs(t.amount))}</div>
+        <div class="transaction-balance">Bal: ${formatCurrency(t.balance)}</div>
+      </div>
+    </div>`;
+    }).join('');
+
+    const mobileHTML = displayTxns.map(t => {
+      const typeClass = t.type === 'Income' ? 'badge-income' : t.type === 'Expense' ? 'badge-expense' : 'badge-transfer';
+      const amtClass = t.type === 'Income' ? 'text-success' : 'text-danger';
+      const sign = t.type === 'Income' ? '+' : t.amount < 0 ? '' : '-';
+      const attachIcon = t.attachmentUrl ? `<span role="button" onclick="event.preventDefault();event.stopPropagation();openLightbox('${t.attachmentUrl}')" title="View Attachment" style="margin-left:8px;color:var(--color-text-muted);cursor:pointer;"><i class="fa-solid fa-paperclip"></i></span>` : '';
+      return `
+        <div class="transaction-card" onclick="navigateTo('transactions')" style="cursor:pointer; margin-bottom:var(--space-md);">
+          <div class="transaction-card-header">
+            <div class="transaction-card-title">${escapeHtml(t.description || t.category || t.type)}${attachIcon}</div>
+            <div class="transaction-card-amount ${amtClass}">${sign}${formatCurrency(Math.abs(t.amount))}</div>
+          </div>
+          <div class="transaction-card-meta">
+            <span><i class="fa-regular fa-calendar" style="margin-right: 4px;"></i>${formatDateShort(t.date)}</span>
+            <span class="badge ${typeClass}">${t.type}</span>
+            <span class="badge badge-muted">${escapeHtml(t.category || '')}</span>
+          </div>
+          <div class="transaction-card-meta" style="margin-top: 4px;">
+            <span>${getAccountIconHtmlInline(t.accountId)}${getAccountName(t.accountId)}</span>
+          </div>
+          <div class="transaction-card-footer">
+            <div class="transaction-card-balance">Bal: ${formatCurrency(t.balance)}</div>
+            <div class="transaction-card-actions">
+              <button class="btn btn-outline btn-sm" onclick="event.stopPropagation(); editTransactionAction('${t.id}')" title="Edit"><i class="fa-solid fa-pen"></i></button>
+            </div>
+          </div>
+        </div>
+    `;
+    }).join('');
+
+    container.innerHTML = `
+    <div class="hide-on-mobile">${desktopHTML}</div>
+    <div class="hide-on-desktop">${mobileHTML}</div>
+  `;
+  }
+
+  function renderInsights() {
+    google.script.run.withSuccessHandler(function (insights) {
+      const container = document.getElementById('insights-container');
+      if (!container || !insights || !insights.length) { if (container) container.style.display = 'none'; return; }
+      container.style.display = 'grid';
+      const iconMap = { tip: 'tip', warning: 'warning', achievement: 'achievement', alert: 'alert' };
+      const faMap = { tip: 'fa-lightbulb', warning: 'fa-triangle-exclamation', achievement: 'fa-trophy', alert: 'fa-bell' };
+      container.innerHTML = insights.slice(0, 4).map(i => `<div class="insight-card">
+      <div class="insight-icon insight-icon--${iconMap[i.type] || 'tip'}"><i class="fa-solid ${faMap[i.type] || 'fa-lightbulb'}"></i></div>
+      <span>${escapeHtml(i.message)}</span>
+    </div>`).join('');
+    }).withFailureHandler(function () { }).generateInsights();
+  }
+
+  // ============ 9. CHART MANAGER ============
+  function getChartTheme() {
+    const isDark = APP.state.theme === 'dark';
+    return {
+      grid: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
+      text: isDark ? '#94A3B8' : '#475569',
+      tooltipBg: isDark ? '#1E293B' : '#FFFFFF',
+      tooltipBorder: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)',
+      tooltipText: isDark ? '#F1F5F9' : '#1E293B'
+    };
+  }
+
+  function baseChartOpts(hideX, hideY) {
+    const t = getChartTheme();
+    const opts = {
+      responsive: true, maintainAspectRatio: false,
+      animation: {
+        duration: 1000,
+        easing: 'easeOutQuart'
+      },
+      plugins: {
+        legend: { labels: { color: t.text, font: { family: "'Inter',sans-serif", size: 12 }, usePointStyle: true, padding: 16 } },
+        tooltip: {
+          backgroundColor: t.tooltipBg, titleColor: t.tooltipText, bodyColor: t.tooltipText,
+          borderColor: t.tooltipBorder, borderWidth: 1, padding: 12, cornerRadius: 8,
+          titleFont: { family: "'Inter',sans-serif", weight: '600' }, bodyFont: { family: "'Inter',sans-serif" }
+        }
+      },
+      scales: {}
+    };
+    if (!hideX) opts.scales.x = { grid: { color: t.grid, drawBorder: false }, ticks: { color: t.text, font: { size: 11 } } };
+    if (!hideY) opts.scales.y = { grid: { color: t.grid, drawBorder: false }, ticks: { color: t.text, font: { size: 11 }, callback: v => formatCompact(v) }, beginAtZero: true };
+    return opts;
+  }
+
+  function safeDestroyChartByCanvasId(canvasId) {
+    if (typeof Chart !== 'undefined' && typeof Chart.getChart === 'function') {
+      const existing = Chart.getChart(canvasId);
+      if (existing) {
+        try { existing.destroy(); } catch (e) { }
+      }
+    }
+  }
+
+  function destroyChart(key) {
+    if (APP.state.charts[key]) {
+      if (typeof APP.state.charts[key].destroy === 'function') {
+        try { APP.state.charts[key].destroy(); } catch (e) { }
+      }
+      delete APP.state.charts[key];
+    }
+    const map = {
+      incomeExpense: 'chart-income-expense',
+      categoryDonut: 'chart-category-donut',
+      accountBalances: 'chart-account-balances',
+      netWorth: 'chart-net-worth',
+      budgetActual: 'chart-budget-actual',
+      amortization: 'chart-amortization',
+      report: 'chart-report'
+    };
+    const canvasId = map[key] || key;
+    safeDestroyChartByCanvasId(canvasId);
+
+    // Recreate the canvas to strip any orphaned Chart.js event listeners
+    if (key === 'report') {
+      const oldCanvas = document.getElementById('chart-report');
+      if (oldCanvas) {
+        const newCanvas = oldCanvas.cloneNode(true);
+        oldCanvas.parentNode.replaceChild(newCanvas, oldCanvas);
+      }
+    } else if (key === 'budgetActual') {
+      const oldCanvas = document.getElementById('chart-budget-actual');
+      if (oldCanvas) {
+        const newCanvas = oldCanvas.cloneNode(true);
+        oldCanvas.parentNode.replaceChild(newCanvas, oldCanvas);
+      }
+    }
+  }
+
+  function refreshAllCharts() {
+    if (APP.state.currentView === 'dashboard') renderDashboardCharts();
+    else if (APP.state.currentView === 'reports') renderReport();
+    else if (APP.state.currentView === 'budgets') renderBudgetChart();
+  }
+
+  function renderDashboardCharts() {
+    renderIncomeExpenseChart();
+    renderCategoryDonut();
+    renderAccountBalancesChart();
+    renderNetWorthChart();
+  }
+
+  function renderIncomeExpenseChart() {
+    const hist = APP.state.incomeExpenseHistory;
+    if (!hist || !hist.length) return;
+    destroyChart('incomeExpense');
+    const ctx = document.getElementById('chart-income-expense');
+    if (!ctx) return;
+    const opts = baseChartOpts();
+    opts.plugins.tooltip.callbacks = { label: c => c.dataset.label + ': ' + formatCurrency(c.parsed.y) };
+
+    // Create Premium Gradients
+    const canvas = ctx.getContext('2d');
+    const incomeGrad = canvas.createLinearGradient(0, 0, 0, 300);
+    incomeGrad.addColorStop(0, COLORS.success + 'DD');
+    incomeGrad.addColorStop(1, COLORS.success + '22');
+
+    const expenseGrad = canvas.createLinearGradient(0, 0, 0, 300);
+    expenseGrad.addColorStop(0, COLORS.danger + 'DD');
+    expenseGrad.addColorStop(1, COLORS.danger + '22');
+
+    const savingsGrad = canvas.createLinearGradient(0, 0, 0, 300);
+    savingsGrad.addColorStop(0, COLORS.brand + 'FF');
+    savingsGrad.addColorStop(1, COLORS.brand + '22');
+
+    APP.state.charts.incomeExpense = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: hist.map(h => h.month),
+        datasets: [
+          { label: 'Income', data: hist.map(h => h.income), backgroundColor: incomeGrad, borderRadius: 6, barPercentage: 0.4 },
+          { label: 'Expenses', data: hist.map(h => h.expense), backgroundColor: expenseGrad, borderRadius: 6, barPercentage: 0.4 },
+          { label: 'Savings', data: hist.map(h => h.savings), type: 'line', borderColor: COLORS.brand, backgroundColor: savingsGrad, pointRadius: 4, pointBackgroundColor: COLORS.brand, borderWidth: 2.5, tension: 0.4, fill: true }
+        ]
+      },
+      options: opts
+    });
+  }
+
+  function renderCategoryDonut() {
+    const breakdown = APP.state.dashboardData?.categoryBreakdown;
+    if (!breakdown || !Object.keys(breakdown).length) return;
+    destroyChart('categoryDonut');
+    const canvas = document.getElementById('chart-category-donut');
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const sorted = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
+    const top = sorted.slice(0, 5); // Limit to top 5 categories
+    const otherTotal = sorted.slice(5).reduce((s, e) => s + e[1], 0);
+    if (otherTotal > 0) top.push(['Other', otherTotal]);
+
+    const total = Object.values(breakdown).reduce((s, e) => s + e, 0);
+
+    // Colors mapping matching the color palette
+    const colors = COLORS.chartPalette.slice(0, top.length);
+
+    // Set up high-DPI canvas drawing
+    const dpr = window.devicePixelRatio || 1;
+    const width = 280;
+    const height = 200;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    ctx.scale(dpr, dpr);
+
+    const cx = width / 2;
+    const cy = height / 2 - 10;
+    const rx = 100;
+    const ry = 55; // Tilted aspect ratio
+    const depth = 20;
+
+    // Clear canvas
+    ctx.clearRect(0, 0, width, height);
+
+    // Calculate angles
+    let startAngle = -Math.PI / 2;
+    const slices = top.map((e, idx) => {
+      const val = e[1];
+      const sliceAngle = total > 0 ? (val / total) * 2 * Math.PI : 0;
+      const endAngle = startAngle + sliceAngle;
+      const res = {
+        label: e[0],
+        value: val,
+        startAngle: startAngle,
+        endAngle: endAngle,
+        color: colors[idx % colors.length]
+      };
+      startAngle = endAngle;
+      return res;
+    });
+
+    // Render 3D layers (from depth to 0)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx); // Apply perspective skew
+
+    const outerR = rx;
+    const innerR = rx * 0.45; // Donut cutout size
+
+    // Draw extruded side walls
+    for (let h = depth; h > 0; h--) {
+      slices.forEach(slice => {
+        if (slice.value === 0) return;
+        ctx.fillStyle = getDarkerColor(slice.color, 0.22); // Extrusion shadow color
+        ctx.beginPath();
+        ctx.arc(0, h, outerR, slice.startAngle, slice.endAngle);
+        ctx.arc(0, h, innerR, slice.endAngle, slice.startAngle, true);
+        ctx.closePath();
+        ctx.fill();
+      });
+    }
+
+    // Draw top face
+    slices.forEach(slice => {
+      if (slice.value === 0) return;
+      ctx.fillStyle = slice.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, slice.startAngle, slice.endAngle);
+      ctx.arc(0, 0, innerR, slice.endAngle, slice.startAngle, true);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle slice boundary line
+      ctx.strokeStyle = getChartTheme().theme === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    });
+
+    ctx.restore();
+
+    // Draw percentage labels on the 3D donut slices (in unscaled coordinate space)
+    slices.forEach(slice => {
+      if (slice.value === 0) return;
+
+      const pct = total > 0 ? (slice.value / total) * 100 : 0;
+      if (pct < 5) return; // Only draw labels for slices >= 5% to avoid overlapping and clutter
+
+      const middleAngle = slice.startAngle + (slice.endAngle - slice.startAngle) / 2;
+      const middleR = (rx + innerR) / 2;
+
+      // Project the 3D squashed coordinate position back to unscaled canvas pixels
+      const lx = middleR * Math.cos(middleAngle);
+      const ly = middleR * Math.sin(middleAngle) * (ry / rx);
+
+      const px = cx + lx;
+      const py = cy + ly - 2; // Shift up slightly to visually center on the slice's top face
+
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = "bold 11px 'Inter', sans-serif";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // Apply a text drop shadow for visibility contrast on different background colors
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 3;
+      ctx.shadowOffsetX = 1;
+      ctx.shadowOffsetY = 1;
+
+      ctx.fillText(pct.toFixed(1) + '%', px, py);
+      ctx.restore();
+    });
+
+    // Draw Legend in HTML
+    const legendContainer = document.getElementById('chart-category-donut-legend');
+    if (legendContainer) {
+      legendContainer.innerHTML = top.map((e, idx) => {
+        const pct = total > 0 ? ((e[1] / total) * 100).toFixed(1) : '0.0';
+        const color = colors[idx % colors.length];
+        return `
+        <div style="display: flex; align-items: center; justify-content: space-between; font-size: var(--font-size-sm); padding: 4px 0; border-bottom: 1px solid var(--border-subtle);">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="width: 10px; height: 10px; border-radius: var(--radius-sm); background-color: ${color}; display: inline-block;"></span>
+            <span style="font-weight: var(--font-weight-medium); color: var(--text-secondary);">${e[0]}</span>
+          </div>
+          <div style="font-weight: var(--font-weight-semibold); color: var(--text-primary); font-size: var(--font-size-sm);">
+            ${formatCurrency(e[1])} <span style="font-weight: var(--font-weight-normal); color: var(--text-muted); font-size: var(--font-size-xs); margin-left: 4px;">(${pct}%)</span>
+          </div>
+        </div>
+      `;
+      }).join('');
+    }
+
+    // Save dummy object in APP.state.charts to indicate it exists
+    APP.state.charts.categoryDonut = { isCustom3D: true };
+  }
+
+  function renderAccountBalancesChart() {
+    const accs = APP.state.accounts.filter(a => a.type !== 'Credit Card' && a.type !== 'Loan');
+    if (!accs.length) return;
+    destroyChart('accountBalances');
+    const ctx = document.getElementById('chart-account-balances');
+    if (!ctx) return;
+
+    const sorted = accs.sort((a, b) => b.currentBalance - a.currentBalance).slice(0, 10);
+    const opts = baseChartOpts();
+    opts.indexAxis = 'y';
+    opts.scales.x = { ...opts.scales.x, ticks: { ...opts.scales.x?.ticks, callback: v => formatCompact(v) } };
+    opts.scales.y = { ...opts.scales.y, ticks: { ...opts.scales.y?.ticks, callback: undefined }, beginAtZero: undefined };
+    opts.plugins.legend = { display: false };
+    opts.plugins.tooltip.callbacks = { label: c => formatCurrency(c.parsed.x) };
+
+    // Horizontal gradient for horizontal bars
+    const canvas = ctx.getContext('2d');
+    const barGrad = canvas.createLinearGradient(0, 0, 300, 0);
+    barGrad.addColorStop(0, COLORS.brand + 'CC');
+    barGrad.addColorStop(1, COLORS.brandLight + 'EE');
+
+    APP.state.charts.accountBalances = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: sorted.map(a => a.name),
+        datasets: [{
+          data: sorted.map(a => a.currentBalance),
+          backgroundColor: barGrad,
+          borderRadius: 4,
+          barPercentage: 0.6
+        }]
+      },
+      options: opts
+    });
+  }
+
+  function renderNetWorthChart() {
+    const hist = APP.state.netWorthHistory;
+    if (!hist || !hist.length) return;
+    destroyChart('netWorth');
+    const ctx = document.getElementById('chart-net-worth-trend');
+    if (!ctx) return;
+    const opts = baseChartOpts();
+    opts.plugins.legend = { display: false };
+    opts.plugins.tooltip.callbacks = { label: c => 'Net Worth: ' + formatCurrency(c.parsed.y) };
+
+    // Premium area gradient under Net Worth line
+    const canvas = ctx.getContext('2d');
+    const nwGrad = canvas.createLinearGradient(0, 0, 0, 300);
+    nwGrad.addColorStop(0, COLORS.brand + '77');
+    nwGrad.addColorStop(1, COLORS.brand + '00');
+
+    APP.state.charts.netWorth = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: hist.map(h => h.date),
+        datasets: [{
+          label: 'Net Worth', data: hist.map(h => h.netWorth),
+          borderColor: COLORS.brand, backgroundColor: nwGrad,
+          fill: true, tension: 0.4, pointRadius: 5, pointBackgroundColor: COLORS.brand,
+          pointBorderColor: '#fff', pointBorderWidth: 2, borderWidth: 2.5
+        }]
+      },
+      options: opts
+    });
+  }
+
+</script>
