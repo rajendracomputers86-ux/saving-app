@@ -76,7 +76,8 @@
                     loginPanel.style.display = 'flex';
                     loginPanel.style.opacity = '1';
                   }
-                  if (!wasInApp) return;
+                  const isAuthCall = String(prop) === 'loginAndGetInitialData' || String(prop) === 'loginUser';
+                  if (!wasInApp && !isAuthCall) return;
                 }
                 const err = new Error(errMsg);
                 if (typeof failureHandler === 'function') failureHandler(err, userObject);
@@ -379,7 +380,7 @@
       })
       .withFailureHandler((err) => {
         const msg = err && err.message ? err.message : String(err || '');
-        if (msg.indexOf('Unknown function') !== -1) {
+        if (msg.indexOf('Unknown function') !== -1 || msg.indexOf('Unauthorized') !== -1) {
           // Fallback if GAS backend hasn't been re-deployed with loginAndGetInitialData yet
           google.script.run
             .withSuccessHandler((res2) => {
@@ -388,7 +389,9 @@
               if (res2 && res2.success) {
                 sessionStorage.setItem('smartdash-auth', 'true');
                 sessionStorage.setItem('smartdash-token', res2.token);
+                if (res2.token) sessionStorage.setItem('smartdash-api-token', res2.token);
                 sessionStorage.setItem('smartdash-email', email);
+                if (typeof loadGatewaySettingsUI === 'function') loadGatewaySettingsUI();
                 document.getElementById('login-panel').style.display = 'none';
                 document.getElementById('app-shell').style.display = 'block';
                 showLoader();
