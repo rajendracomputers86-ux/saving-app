@@ -19593,8 +19593,24 @@
       const container = document.getElementById('property-cards-container');
       if (!container) return;
 
-      const properties = APP.state.properties || [];
+      let properties = APP.state.properties || [];
       const units = APP.state.propertyUnits || [];
+
+      // Fallback: if getProperties() returned [] (e.g. old GAS deployment filtering UserEmail)
+      // but units exist, synthesize property cards from units so floors/tenants still render!
+      if (properties.length === 0 && units.length > 0) {
+        const seenPropIds = {};
+        const synthesized = [];
+        units.forEach(u => {
+          if (!u) return;
+          const pid = String(u.propertyId || 'PROP-0001').trim();
+          if (!seenPropIds[pid]) {
+            seenPropIds[pid] = true;
+            synthesized.push({ id: pid, name: 'Property (' + pid + ')', type: 'Building', address: '' });
+          }
+        });
+        properties = synthesized;
+      }
 
       let occupiedCount = 0;
       let vacantCount = 0;
