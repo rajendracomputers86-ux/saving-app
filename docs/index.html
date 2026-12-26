@@ -19530,6 +19530,50 @@
       }
     }
 
+    const runIndividualPropertyCalls = function () {
+      google.script.run
+        .withSuccessHandler(function (propsRes) {
+          APP.state.properties = propsRes || [];
+          renderProperties();
+        })
+        .getProperties();
+      google.script.run
+        .withSuccessHandler(function (unitsRes) {
+          APP.state.propertyUnits = unitsRes || [];
+          renderProperties();
+        })
+        .getPropertyUnits();
+      google.script.run
+        .withSuccessHandler(function (elecRes) {
+          APP.state.electricityReadings = elecRes || [];
+          renderProperties();
+        })
+        .getElectricityReadings();
+      google.script.run
+        .withSuccessHandler(function (paidRes) {
+          APP.state.rentPaidStatus = paidRes || {};
+          renderProperties();
+        })
+        .getRentPaidStatus();
+      google.script.run
+        .withSuccessHandler(function (rrRes) {
+          APP.state.rentRecords = rrRes || [];
+          renderProperties();
+        })
+        .getRentRecords();
+      google.script.run
+        .withSuccessHandler(function (txRes) {
+          APP.state.allRentTransactions = txRes || [];
+          renderProperties();
+        })
+        .getAllRentTransactions();
+    };
+
+    if (sessionStorage.getItem('smartdash-no-prop-bundle') === '1') {
+      runIndividualPropertyCalls();
+      return;
+    }
+
     google.script.run
       .withSuccessHandler(function (bundle) {
         if (bundle) {
@@ -19546,43 +19590,10 @@
         }
       })
       .withFailureHandler(function (err) {
-        console.warn('getPropertyBundle error, falling back to individual calls:', err);
-        google.script.run
-          .withSuccessHandler(function (propsRes) {
-            APP.state.properties = propsRes || [];
-            renderProperties();
-          })
-          .getProperties();
-        google.script.run
-          .withSuccessHandler(function (unitsRes) {
-            APP.state.propertyUnits = unitsRes || [];
-            renderProperties();
-          })
-          .getPropertyUnits();
-        google.script.run
-          .withSuccessHandler(function (elecRes) {
-            APP.state.electricityReadings = elecRes || [];
-            renderProperties();
-          })
-          .getElectricityReadings();
-        google.script.run
-          .withSuccessHandler(function (paidRes) {
-            APP.state.rentPaidStatus = paidRes || {};
-            renderProperties();
-          })
-          .getRentPaidStatus();
-        google.script.run
-          .withSuccessHandler(function (rrRes) {
-            APP.state.rentRecords = rrRes || [];
-            renderProperties();
-          })
-          .getRentRecords();
-        google.script.run
-          .withSuccessHandler(function (txRes) {
-            APP.state.allRentTransactions = txRes || [];
-            renderProperties();
-          })
-          .getAllRentTransactions();
+        if (err && err.message && err.message.indexOf('Unknown function') !== -1) {
+          sessionStorage.setItem('smartdash-no-prop-bundle', '1');
+        }
+        runIndividualPropertyCalls();
       })
       .getPropertyBundle();
   }
