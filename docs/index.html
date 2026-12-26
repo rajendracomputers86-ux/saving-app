@@ -5613,6 +5613,49 @@
       max-width: 400px !important;
       padding: 24px 18px !important;
     }
+
+    /* Fix Mobile Settings & Budget Clipping */
+    .settings-grid {
+      grid-template-columns: 1fr !important;
+      gap: 12px !important;
+    }
+    .settings-section {
+      padding: 14px 12px !important;
+      overflow: hidden !important;
+    }
+    .settings-item {
+      flex-wrap: wrap !important;
+      gap: 10px !important;
+      align-items: center !important;
+    }
+    .settings-item-info {
+      flex: 1 1 180px !important;
+      min-width: 0 !important;
+    }
+    .settings-item-desc {
+      white-space: normal !important;
+      word-break: break-word !important;
+    }
+    .settings-item select,
+    .settings-item .form-select {
+      width: 100% !important;
+      max-width: 100% !important;
+      flex: 1 1 100% !important;
+    }
+    .view-actions,
+    .budget-controls,
+    #view-budgets .view-header {
+      flex-wrap: wrap !important;
+      gap: 8px !important;
+      width: 100% !important;
+    }
+    #view-budgets .btn,
+    .view-header .btn {
+      white-space: nowrap !important;
+      overflow: visible !important;
+      flex-shrink: 0 !important;
+      max-width: 100% !important;
+    }
   }
 </style>
   <link rel="manifest" href="manifest.json">

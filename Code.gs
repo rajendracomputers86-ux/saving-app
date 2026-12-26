@@ -216,6 +216,8 @@ function doGet(e) {
   }
 }
 
+let CURRENT_API_USER_EMAIL = '';
+
 function _dispatchApiCall(req) {
   try {
     const fnName = String((req && req.fn) || '').trim();
@@ -245,10 +247,12 @@ function _dispatchApiCall(req) {
 
     if (!publicFns[fnName]) {
       const token = String((req && req.token) || '').trim();
-      if (!token || !_isValidSessionToken(token)) {
+      const sessionEmail = _getSessionEmail(token);
+      if (!token || !sessionEmail) {
         return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unauthorized: Please login first.' }))
           .setMimeType(ContentService.MimeType.JSON);
       }
+      CURRENT_API_USER_EMAIL = sessionEmail;
     }
 
     const globalObj = (typeof globalThis !== 'undefined') ? globalThis : this;
@@ -5258,22 +5262,28 @@ function _issueSessionToken(email) {
   return token;
 }
 
-function _isValidSessionToken(token) {
-  if (!token) return false;
+function _getSessionEmail(token) {
+  if (!token) return '';
   try {
-    if (CacheService.getScriptCache().get('sess_' + token)) return true;
+    const cached = CacheService.getScriptCache().get('sess_' + token);
+    if (cached) return cached;
     const raw = PropertiesService.getScriptProperties().getProperty('SESS_' + token);
     if (raw) {
       const obj = JSON.parse(raw);
       // Valid for 7 days
       if (obj && obj.ts && (Date.now() - obj.ts) < 7 * 24 * 60 * 60 * 1000) {
-        CacheService.getScriptCache().put('sess_' + token, obj.email || 'user', 21600);
-        return true;
+        const email = obj.email || 'user';
+        CacheService.getScriptCache().put('sess_' + token, email, 21600);
+        return email;
       }
       PropertiesService.getScriptProperties().deleteProperty('SESS_' + token);
     }
   } catch (e) {}
-  return false;
+  return '';
+}
+
+function _isValidSessionToken(token) {
+  return Boolean(_getSessionEmail(token));
 }
 
 function loginUser(email, password) {
@@ -6162,6 +6172,7 @@ function getYearlySummaryData(startDateStr, endDateStr) {
   }
 }
 function getActiveUserEmail() {
+  if (CURRENT_API_USER_EMAIL) return CURRENT_API_USER_EMAIL;
   const custom = PropertiesService.getUserProperties().getProperty('overrideEmail');
   return custom ? custom : (Session.getActiveUser().getEmail() || 'Local/Anonymous User');
 }
@@ -7096,7 +7107,7 @@ function getProperties() {
           if (!row[0]) return false;
           const rowEmail = safeToString(row[12]).trim().toLowerCase();
           const activeEmail = (userEmail || '').trim().toLowerCase();
-          return !rowEmail || !activeEmail || rowEmail === activeEmail;
+          return !rowEmail || !activeEmail || activeEmail === 'local/anonymous user' || rowEmail === activeEmail;
         })
         .map(function (row) {
           return {
