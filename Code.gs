@@ -7096,36 +7096,38 @@ function getPropertyBundle() {
 function getProperties() {
   try {
     migratePropertySheets();
-    return getCachedData('properties_' + getActiveUserEmail(), function () {
+    return getCachedData('properties_v2_' + getActiveUserEmail(), function () {
       const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.PROPERTIES);
       if (!sheet || sheet.getLastRow() < 2) return [];
 
       const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(13, sheet.getLastColumn())).getValues();
       const userEmail = getActiveUserEmail();
-      return data
-        .filter(function (row) {
-          if (!row[0]) return false;
-          const rowEmail = safeToString(row[12]).trim().toLowerCase();
-          const activeEmail = (userEmail || '').trim().toLowerCase();
-          return !rowEmail || !activeEmail || activeEmail === 'local/anonymous user' || rowEmail === activeEmail;
-        })
-        .map(function (row) {
-          return {
-            id: safeToString(row[0]),
-            name: safeToString(row[1]),
-            type: safeToString(row[2]) || 'Building',
-            address: safeToString(row[3]),
-            totalFloors: safeToNumber(row[4]),
-            propertyTax: safeToNumber(row[5]),
-            maintenance: safeToNumber(row[6]),
-            repairs: safeToNumber(row[7]),
-            waterCharges: safeToNumber(row[8]),
-            societyCharges: safeToNumber(row[9]),
-            insurance: safeToNumber(row[10]),
-            otherExpenses: safeToNumber(row[11]),
-            userEmail: safeToString(row[12])
-          };
-        });
+      const activeEmail = (userEmail || '').trim().toLowerCase();
+      const mapRow = function (row) {
+        return {
+          id: safeToString(row[0]),
+          name: safeToString(row[1]),
+          type: safeToString(row[2]) || 'Building',
+          address: safeToString(row[3]),
+          totalFloors: safeToNumber(row[4]),
+          propertyTax: safeToNumber(row[5]),
+          maintenance: safeToNumber(row[6]),
+          repairs: safeToNumber(row[7]),
+          waterCharges: safeToNumber(row[8]),
+          societyCharges: safeToNumber(row[9]),
+          insurance: safeToNumber(row[10]),
+          otherExpenses: safeToNumber(row[11]),
+          userEmail: safeToString(row[12])
+        };
+      };
+
+      const nonEmpty = data.filter(function (row) { return !!row[0]; });
+      const filtered = nonEmpty.filter(function (row) {
+        const rowEmail = safeToString(row[12]).trim().toLowerCase();
+        return !rowEmail || !activeEmail || activeEmail === 'local/anonymous user' || rowEmail === activeEmail;
+      });
+      const finalRows = filtered.length > 0 ? filtered : nonEmpty;
+      return finalRows.map(mapRow);
     }, 120);
   } catch (e) {
     Logger.log('Error in getProperties: ' + e.message);
